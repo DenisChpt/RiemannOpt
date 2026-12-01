@@ -112,7 +112,7 @@ pub trait Preconditioner<T: Scalar, M: Manifold<T>>: Debug + Send + Sync {
 	/// - `new_gradient` ∈ T_{x_new} ℳ
 	///
 	/// Implementations that need both gradients in the *same* tangent space
-	/// must parallel-transport internally (using `manifold.parallel_transport`).
+	/// must parallel-transport internally (using `manifold.vector_transport`).
 	///
 	/// Default: no-op. Stateless preconditioners (Identity, Jacobi) need
 	/// not override.

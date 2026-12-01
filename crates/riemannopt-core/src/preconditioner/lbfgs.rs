@@ -222,7 +222,7 @@ impl<T: Scalar, M: Manifold<T>> Preconditioner<T, M> for LbfgsPreconditioner {
 			let idx = ws.ring_index(i);
 
 			// s_i ← T_{old→new}(s_i)
-			manifold.parallel_transport(
+			manifold.vector_transport(
 				old_point,
 				new_point,
 				&ws.s_buf[idx],
@@ -232,7 +232,7 @@ impl<T: Scalar, M: Manifold<T>> Preconditioner<T, M> for LbfgsPreconditioner {
 			manifold.copy_tangent(&mut ws.s_buf[idx], &ws.transport_tmp);
 
 			// y_i ← T_{old→new}(y_i)
-			manifold.parallel_transport(
+			manifold.vector_transport(
 				old_point,
 				new_point,
 				&ws.y_buf[idx],
@@ -246,10 +246,10 @@ impl<T: Scalar, M: Manifold<T>> Preconditioner<T, M> for LbfgsPreconditioner {
 		let slot = ws.head;
 
 		// s_new = T_{old→new}(step)
-		manifold.parallel_transport(old_point, new_point, step, &mut ws.s_buf[slot], man_ws);
+		manifold.vector_transport(old_point, new_point, step, &mut ws.s_buf[slot], man_ws);
 
 		// y_new = grad_new − T_{old→new}(grad_old)
-		manifold.parallel_transport(
+		manifold.vector_transport(
 			old_point,
 			new_point,
 			old_gradient,

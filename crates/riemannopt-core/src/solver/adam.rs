@@ -211,7 +211,7 @@ impl<T: Scalar> Solver<T> for Adam<T> {
 			if iteration > 0 {
 				// Transport m from previous tangent space to current.
 				// swap avoids a redundant memcpy after transport.
-				manifold.parallel_transport(
+				manifold.vector_transport(
 					&previous_point,
 					&current_point,
 					&m,
@@ -220,7 +220,7 @@ impl<T: Scalar> Solver<T> for Adam<T> {
 				);
 				std::mem::swap(&mut m, &mut scratch);
 
-				manifold.parallel_transport(
+				manifold.vector_transport(
 					&previous_point,
 					&current_point,
 					&v,
@@ -230,7 +230,7 @@ impl<T: Scalar> Solver<T> for Adam<T> {
 				std::mem::swap(&mut v, &mut scratch);
 
 				if self.config.use_amsgrad {
-					manifold.parallel_transport(
+					manifold.vector_transport(
 						&previous_point,
 						&current_point,
 						&v_max,

@@ -71,7 +71,7 @@ pub fn inner_product_is_symmetric_positive_and_consistent<M: Ambient>(m: &M) {
 		let mut ws = m.create_workspace(&x);
 		// w was drawn at another point: bring it to T_x first.
 		let mut v = m.allocate_tangent();
-		m.parallel_transport(&sample(m, seed + 100).0, &x, &w, &mut v, &mut ws);
+		m.vector_transport(&sample(m, seed + 100).0, &x, &w, &mut v, &mut ws);
 		let uv = m.inner_product(&x, &u, &v, &mut ws);
 		let vu = m.inner_product(&x, &v, &u, &mut ws);
 		assert!(
@@ -222,7 +222,7 @@ pub fn transport_lands_in_target_tangent_space<M: Ambient>(m: &M) {
 		let mut u = m.allocate_tangent();
 		m.random_tangent(&x, &mut rng(seed + 11), &mut u);
 		let mut tu = m.allocate_tangent();
-		m.parallel_transport(&x, &y, &u, &mut tu, &mut ws);
+		m.vector_transport(&x, &y, &u, &mut tu, &mut ws);
 		assert!(
 			m.is_vector_in_tangent_space(&y, &tu, 1e-10),
 			"{}: transported vector not tangent",

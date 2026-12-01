@@ -288,7 +288,7 @@ impl<T: Scalar> Solver<T> for ConjugateGradient<T> {
 			// ── Transport (always, as soon as iter > 0) ─────────────
 			let transported = iter > 0;
 			if transported {
-				manifold.parallel_transport(
+				manifold.vector_transport(
 					&previous_point,
 					&current_point,
 					&prev_gradient,
@@ -297,7 +297,7 @@ impl<T: Scalar> Solver<T> for ConjugateGradient<T> {
 				);
 				std::mem::swap(&mut prev_gradient, &mut scratch);
 
-				manifold.parallel_transport(
+				manifold.vector_transport(
 					&previous_point,
 					&current_point,
 					&prev_direction,

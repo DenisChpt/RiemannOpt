@@ -335,7 +335,7 @@ where
 	/// the parallel transport of the embedded metric, but a valid vector
 	/// transport for every retraction.
 	#[inline]
-	fn parallel_transport(
+	fn vector_transport(
 		&self,
 		_from: &Self::Point,
 		to: &Self::Point,

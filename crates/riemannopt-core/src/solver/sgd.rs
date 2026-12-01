@@ -259,7 +259,7 @@ impl<T: Scalar> Solver<T> for SGD<T> {
 						// Transport momentum to current tangent space.
 						// `direction` is used as the transport scratch buffer —
 						// it will be overwritten with the final direction below.
-						manifold.parallel_transport(
+						manifold.vector_transport(
 							&previous_point,
 							&current_point,
 							&momentum,
@@ -287,7 +287,7 @@ impl<T: Scalar> Solver<T> for SGD<T> {
 				MomentumMethod::Nesterov { coefficient } => {
 					if iteration > 0 {
 						// Transport momentum (using direction as scratch)
-						manifold.parallel_transport(
+						manifold.vector_transport(
 							&previous_point,
 							&current_point,
 							&momentum,

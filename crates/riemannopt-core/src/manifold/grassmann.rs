@@ -288,7 +288,7 @@ where
 	/// Vector transport by projection of the horizontal lift,
 	/// τ_{Y→Ỹ}(Z) = P_Ỹ(Z); not the parallel transport.
 	#[inline]
-	fn parallel_transport(
+	fn vector_transport(
 		&self,
 		_from: &Self::Point,
 		to: &Self::Point,

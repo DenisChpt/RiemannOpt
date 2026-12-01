@@ -195,7 +195,7 @@ where
 
 	/// Γ_{x→y}(v) = v  (flat space — identity transport)
 	#[inline]
-	fn parallel_transport(
+	fn vector_transport(
 		&self,
 		_from: &Self::Point,
 		_to: &Self::Point,

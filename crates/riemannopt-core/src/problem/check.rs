@@ -68,15 +68,8 @@ where
 /// H_fd = (T_{c(h)→x} grad f(c(h)) − T_{c(−h)→x} grad f(c(−h))) / 2h,   c(t) = R_x(tξ),
 /// ```
 ///
-/// and T the manifold's `parallel_transport`. H_fd → Hess f(x)[ξ] as h → 0
-/// whenever the derivative of t ↦ T_{c(t)→x} at t = 0 vanishes, which holds
-/// for
-/// - Riemannian submanifolds of a Euclidean space with transport by
-///   orthogonal projection: Hess f(x)[ξ] = Proj_x(D grad f(x)[ξ])
-///   (Boumal, *An introduction to optimization on smooth manifolds*,
-///   Cor. 5.16), and Proj_x is fixed along the curve;
-/// - exact parallel transport along c, by definition of the Levi-Civita
-///   connection.
+/// and T the manifold's `vector_transport`. See [`hessian_error_with`] for
+/// when this is a valid check.
 pub fn hessian_error<T, M, P>(
 	problem: &P,
 	manifold: &M,
@@ -87,6 +80,45 @@ where
 	T: Scalar + Float,
 	M: Manifold<T>,
 	P: Problem<T, M>,
+{
+	hessian_error_with(
+		problem,
+		manifold,
+		point,
+		direction,
+		|from, to, v, out, ws| {
+			manifold.vector_transport(from, to, v, out, ws);
+		},
+	)
+}
+
+/// [`hessian_error`] with an explicit transport `transport(from, to, v,
+/// out, manifold_ws)`.
+///
+/// H_fd → Hess f(x)[ξ] as h → 0 whenever the derivative of t ↦ T_{c(t)→x}
+/// at t = 0 vanishes, which holds for
+/// - Riemannian submanifolds of a Euclidean space with transport by
+///   orthogonal projection: Hess f(x)[ξ] = Proj_x(D grad f(x)[ξ])
+///   (Boumal, *An introduction to optimization on smooth manifolds*,
+///   Cor. 5.16), and Proj_x is fixed along the curve;
+/// - the parallel transport of the Levi-Civita connection along geodesics,
+///   by definition of the covariant derivative.
+///
+/// It fails for other transports, e.g. the identity transport of a
+/// non-Euclidean metric on an open set (SPD, Poincaré ball): pass the
+/// parallel transport explicitly there.
+pub fn hessian_error_with<T, M, P, F>(
+	problem: &P,
+	manifold: &M,
+	point: &M::Point,
+	direction: &M::TangentVector,
+	transport: F,
+) -> T
+where
+	T: Scalar + Float,
+	M: Manifold<T>,
+	P: Problem<T, M>,
+	F: Fn(&M::Point, &M::Point, &M::TangentVector, &mut M::TangentVector, &mut M::Workspace),
 {
 	let mut ws = problem.create_workspace(manifold, point);
 	let mut man_ws = manifold.create_workspace(point);
@@ -113,7 +145,7 @@ where
 		manifold.retract(point, &step_vec, &mut moved, &mut man_ws);
 		let mut moved_ws = problem.create_workspace(manifold, &moved);
 		problem.riemannian_gradient(manifold, &moved, &mut grad, &mut moved_ws, &mut man_ws);
-		manifold.parallel_transport(&moved, point, &grad, out, &mut man_ws);
+		transport(&moved, point, &grad, out, &mut man_ws);
 	}
 
 	// transported_plus ← H_fd − Hess f(x)[ξ]

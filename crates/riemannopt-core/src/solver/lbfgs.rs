@@ -287,7 +287,7 @@ impl<T: Scalar> Solver<T> for LBFGS<T> {
 			// Uses swap to move the transported result into the entry
 			// without a redundant memcpy.
 			for entry in history.iter_mut() {
-				manifold.parallel_transport(
+				manifold.vector_transport(
 					&current_point,
 					&candidate_point,
 					&entry.s,
@@ -296,7 +296,7 @@ impl<T: Scalar> Solver<T> for LBFGS<T> {
 				);
 				std::mem::swap(&mut entry.s, &mut scratch);
 
-				manifold.parallel_transport(
+				manifold.vector_transport(
 					&current_point,
 					&candidate_point,
 					&entry.y,
@@ -307,7 +307,7 @@ impl<T: Scalar> Solver<T> for LBFGS<T> {
 			}
 
 			// Transport s_k to candidate_point
-			manifold.parallel_transport(
+			manifold.vector_transport(
 				&current_point,
 				&candidate_point,
 				&s_k,
@@ -317,7 +317,7 @@ impl<T: Scalar> Solver<T> for LBFGS<T> {
 			std::mem::swap(&mut s_k, &mut scratch);
 
 			// Transport current gradient to candidate_point → old_gradient
-			manifold.parallel_transport(
+			manifold.vector_transport(
 				&current_point,
 				&candidate_point,
 				&gradient,

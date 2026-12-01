@@ -214,7 +214,7 @@ where
 	}
 
 	#[inline]
-	fn parallel_transport(
+	fn vector_transport(
 		&self,
 		from: &Self::Point,
 		to: &Self::Point,
@@ -223,9 +223,9 @@ where
 		ws: &mut Self::Workspace,
 	) {
 		self.manifold1
-			.parallel_transport(&from.0, &to.0, &vector.0, &mut result.0, &mut ws.0);
+			.vector_transport(&from.0, &to.0, &vector.0, &mut result.0, &mut ws.0);
 		self.manifold2
-			.parallel_transport(&from.1, &to.1, &vector.1, &mut result.1, &mut ws.1);
+			.vector_transport(&from.1, &to.1, &vector.1, &mut result.1, &mut ws.1);
 	}
 
 	#[inline]

@@ -273,7 +273,7 @@ where
 
 	/// Simplified transport: copy components.
 	#[inline]
-	fn parallel_transport(
+	fn vector_transport(
 		&self,
 		_from: &Self::Point,
 		_to: &Self::Point,

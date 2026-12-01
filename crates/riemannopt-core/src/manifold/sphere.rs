@@ -271,7 +271,7 @@ where
 	/// (using xᵀv = 0). The formula is well conditioned for close points,
 	/// where the denominator tends to 2; it is undefined for y = −x.
 	#[inline]
-	fn parallel_transport(
+	fn vector_transport(
 		&self,
 		from: &Self::Point,
 		to: &Self::Point,
@@ -282,7 +282,7 @@ where
 		let denom = T::one() + from.dot(to);
 		debug_assert!(
 			denom > T::SMALL_ANGLE_THRESHOLD,
-			"parallel_transport: antipodal points (1 + xᵀy = {denom:?})"
+			"vector_transport: antipodal points (1 + xᵀy = {denom:?})"
 		);
 		// yᵀv equals (x + y)ᵀv for tangent v, but with yᵀv the result is
 		// exactly orthogonal to y even when v carries a rounding-level

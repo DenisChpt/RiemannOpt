@@ -256,7 +256,7 @@ where
 	/// Exact parallel transport of the product metric: the sphere transport
 	/// along each column's minimising geodesic.
 	#[inline]
-	fn parallel_transport(
+	fn vector_transport(
 		&self,
 		from: &Self::Point,
 		to: &Self::Point,
@@ -268,7 +268,7 @@ where
 			let denom = T::one() + from.column_dot(j, to, j);
 			debug_assert!(
 				denom > T::SMALL_ANGLE_THRESHOLD,
-				"parallel_transport: antipodal columns"
+				"vector_transport: antipodal columns"
 			);
 			let scale = to.column_dot(j, vector, j) / denom;
 			let out = result.column_as_mut_slice(j);

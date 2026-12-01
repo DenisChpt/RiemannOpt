@@ -378,7 +378,7 @@ where
 	}
 
 	#[inline]
-	fn parallel_transport(
+	fn vector_transport(
 		&self,
 		_from: &Self::Point,
 		to: &Self::Point,

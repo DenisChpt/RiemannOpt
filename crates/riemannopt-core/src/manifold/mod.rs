@@ -277,10 +277,14 @@ pub trait Manifold<T: Scalar>: Debug + Send + Sync {
 		self.project_tangent(point, euclidean_hvp, result, ws);
 	}
 
-	/// Performs parallel transport of a vector along a retraction.
+	/// Vector transport of `vector` ∈ T_from ℳ to T_to ℳ.
 	///
-	/// Parallel transport moves a tangent vector from one point to another
-	/// while preserving its "direction" in a manifold-specific sense.
+	/// A vector transport is linear in `vector`, lands in T_to ℳ and is the
+	/// identity when `from == to` (Absil, Mahony & Sepulchre, 2008, §8.1).
+	/// Solvers use it to combine tangent vectors from successive iterates.
+	/// Each manifold documents its choice: the exact parallel transport of
+	/// its metric when it is cheap (sphere, oblique), otherwise a cheaper
+	/// transport such as the orthogonal projection onto T_to ℳ.
 	///
 	/// # Arguments
 	///
@@ -291,10 +295,10 @@ pub trait Manifold<T: Scalar>: Debug + Send + Sync {
 	///
 	/// # Default Implementation
 	///
-	/// The default implementation uses vector transport by projection,
-	/// which may not be true parallel transport but is often sufficient.
+	/// Orthogonal projection onto T_to ℳ, a valid vector transport for
+	/// Riemannian submanifolds of a Euclidean space.
 	#[inline]
-	fn parallel_transport(
+	fn vector_transport(
 		&self,
 		_from: &Self::Point,
 		to: &Self::Point,
