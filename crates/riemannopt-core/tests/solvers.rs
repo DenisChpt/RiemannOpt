@@ -3,8 +3,10 @@
 mod common;
 
 use common::{B, Mat64, Vec64, eigenvalues, random_matrix, random_spd, random_vector, rng};
-use riemannopt_core::linalg::{DecompositionOps, MatrixOps, VectorOps};
-use riemannopt_core::manifold::{Euclidean, Grassmann, Manifold, Oblique, SPD, Sphere, Stiefel};
+use riemannopt_core::linalg::{DecompositionOps, MatrixOps, MatrixView, VectorOps};
+use riemannopt_core::manifold::{
+	Euclidean, FixedRank, Grassmann, Manifold, Oblique, SPD, Sphere, Stiefel,
+};
 use riemannopt_core::preconditioner::IdentityPreconditioner;
 use riemannopt_core::prelude::*;
 
@@ -492,4 +494,38 @@ fn lbfgs_finds_geometric_mean_of_two_spd_matrices() {
 	assert_converged(&result, "L-BFGS");
 	let err = spd.distance(&result.point, &mean);
 	assert!(err < 1e-8, "d(P, A # B) = {err:e}");
+}
+
+/// A rank-2 12×10 matrix is recovered exactly from 70% of its entries.
+#[test]
+fn trust_region_completes_a_low_rank_matrix() {
+	let (m, n, k) = (12, 10, 2);
+	let mut rng = rng(27);
+	let (a, b) = (random_matrix(&mut rng, m, k), random_matrix(&mut rng, n, k));
+	let mut truth = Mat64::zeros(m, n);
+	truth.gemm_bt(1.0, a.as_view(), b.as_view(), 0.0);
+	let (mut rows, mut cols, mut values) = (Vec::new(), Vec::new(), Vec::new());
+	for j in 0..n {
+		for i in 0..m {
+			if common::normal(&mut rng) < 0.52 {
+				rows.push(i);
+				cols.push(j);
+				values.push(truth[(i, j)]);
+			}
+		}
+	}
+	let manifold = FixedRank::<f64, B>::new(m, n, k);
+	let problem = MatrixCompletion::<f64, B>::new(rows, cols, values);
+	let result = solve(
+		&mut TrustRegion::with_default_config(),
+		&problem,
+		&manifold,
+		&random_point(&manifold, 28),
+		&stopping(300, 1e-12),
+	);
+	assert_converged(&result, "Trust region");
+	let mut error = manifold.to_matrix(&result.point);
+	error.sub_assign(&truth);
+	let relative = MatrixView::norm(&error) / MatrixView::norm(&truth);
+	assert!(relative < 1e-9, "‖X − X*‖/‖X*‖ = {relative:e}");
 }

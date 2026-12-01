@@ -10,7 +10,7 @@ mod common;
 use common::{Ambient, B, dist, dot, norm, rng};
 use riemannopt_core::manifold::psd_cone::PSDCone;
 use riemannopt_core::manifold::{
-	Euclidean, Grassmann, Hyperbolic, Oblique, Product, SPD, Sphere, Stiefel,
+	Euclidean, FixedRank, Grassmann, Hyperbolic, Oblique, Product, SPD, Sphere, Stiefel,
 };
 
 const SEEDS: [u64; 4] = [1, 2, 3, 4];
@@ -396,3 +396,5 @@ manifold_properties!(
 	product_mixed_metrics,
 	Product::new(SPD::<f64, B>::new(3), Hyperbolic::<f64, B>::new(2))
 );
+manifold_properties!(fixed_rank, FixedRank::<f64, B>::new(7, 5, 2));
+manifold_properties!(fixed_rank_full, FixedRank::<f64, B>::new(3, 4, 3));

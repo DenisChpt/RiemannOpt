@@ -10,7 +10,7 @@ use rand_distr::{Distribution, StandardNormal};
 use riemannopt_core::linalg::{FaerBackend, LinAlgBackend, MatrixOps, VectorView};
 use riemannopt_core::manifold::psd_cone::PSDCone;
 use riemannopt_core::manifold::{
-	Euclidean, Grassmann, Hyperbolic, Manifold, Oblique, Product, SPD, Sphere, Stiefel,
+	Euclidean, FixedRank, Grassmann, Hyperbolic, Manifold, Oblique, Product, SPD, Sphere, Stiefel,
 };
 
 pub type B = FaerBackend;
@@ -213,6 +213,31 @@ matrix_ambient!(Stiefel<f64, B>, true, true);
 matrix_ambient!(Grassmann<f64, B>, true, true);
 matrix_ambient!(Oblique<f64, B>, true, true);
 matrix_ambient!(SPD<f64, B>, false, true);
+
+impl Ambient for FixedRank<f64, B> {
+	fn point_coords(&self, x: &Self::Point) -> Vec<f64> {
+		mat_coords(&self.to_matrix(x))
+	}
+	/// Z = (U M + U_p) Vᵀ + U V_pᵀ
+	fn tangent_coords(&self, x: &Self::Point, v: &Self::TangentVector) -> Vec<f64> {
+		let (m, n, _) = self.matrix_dimensions();
+		let mut left = v.up.clone();
+		left.gemm(1.0, x.u.as_view(), v.m.as_view(), 1.0);
+		let mut full = Mat64::zeros(m, n);
+		full.gemm_bt(1.0, left.as_view(), x.v.as_view(), 0.0);
+		full.gemm_bt(1.0, x.u.as_view(), v.vp.as_view(), 1.0);
+		mat_coords(&full)
+	}
+	fn random_ambient(&self, _rng: &mut StdRng) -> Option<Self::TangentVector> {
+		None
+	}
+	fn induced_metric(&self) -> bool {
+		true
+	}
+	fn exact_inverse_retraction(&self) -> bool {
+		false
+	}
+}
 
 impl<M1: Ambient, M2: Ambient> Ambient for Product<M1, M2> {
 	fn point_coords(&self, x: &Self::Point) -> Vec<f64> {

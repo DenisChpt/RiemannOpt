@@ -9,7 +9,7 @@ use rand::rngs::StdRng;
 use riemannopt_core::linalg::VectorView;
 use riemannopt_core::manifold::psd_cone::PSDCone;
 use riemannopt_core::manifold::{
-	Euclidean, Grassmann, Hyperbolic, Manifold, Oblique, Product, SPD, Sphere, Stiefel,
+	Euclidean, FixedRank, Grassmann, Hyperbolic, Manifold, Oblique, Product, SPD, Sphere, Stiefel,
 };
 use riemannopt_core::prelude::*;
 use riemannopt_core::problem::check::{gradient_error, hessian_error, hessian_error_with};
@@ -446,6 +446,42 @@ fn max_cut_sdp() {
 	check_problem(
 		&PSDCone::<f64, B>::new(4),
 		|rng| MaxCutSDP::<f64, B>::from_adjacency(&random_spd(rng, 4), 2.0),
+		true,
+	);
+}
+
+// ── Fixed rank ──────────────────────────────────────────────────────────────
+
+/// Observed entries of a random 7×6 matrix, about half of them.
+fn observed_entries(rng: &mut StdRng) -> MatrixCompletion<f64, B> {
+	let a = random_matrix(rng, 7, 6);
+	let (mut rows, mut cols, mut values) = (Vec::new(), Vec::new(), Vec::new());
+	for j in 0..6 {
+		for i in 0..7 {
+			if (i * 5 + j * 3) % 2 == 0 {
+				rows.push(i);
+				cols.push(j);
+				values.push(a[(i, j)]);
+			}
+		}
+	}
+	MatrixCompletion::new(rows, cols, values)
+}
+
+#[test]
+fn matrix_completion() {
+	check_problem(&FixedRank::<f64, B>::new(7, 6, 2), observed_entries, true);
+}
+
+#[test]
+fn matrix_sensing() {
+	check_problem(
+		&FixedRank::<f64, B>::new(5, 4, 2),
+		|rng| {
+			let measurements: Vec<Mat64> = (0..12).map(|_| random_matrix(rng, 5, 4)).collect();
+			let observations = (0..12).map(|_| common::normal(rng)).collect();
+			MatrixSensing::<f64, B>::new(measurements, observations)
+		},
 		true,
 	);
 }
