@@ -1,62 +1,49 @@
-//! Limited-memory BFGS preconditioner for Riemannian solvers.
+//! Limited-memory BFGS preconditioner.
 //!
-//! Maintains a circular buffer of `m` curvature pairs (sᵢ, yᵢ) and applies
-//! the standard two-loop recursion to approximate H⁻¹ v without ever forming
-//! the dense inverse Hessian.
+//! Approximates Hess f(x)⁻¹ from the m most recent curvature pairs
+//! (s, y) collected by the solver after each accepted step,
 //!
-//! # Memory
+//! ```text
+//! s = T(η),   y = grad f(x_new) − T(grad f(x_old)),
+//! ```
 //!
-//! O(m × dim) where `m` is the memory depth and `dim` is the manifold
-//! dimension. All tangent vectors are pre-allocated once in the workspace;
-//! the hot path (`apply`, `update`) performs **zero heap allocation**.
+//! and applies it by the two-loop recursion (Nocedal & Wright, *Numerical
+//! Optimization*, 2nd ed., Algorithm 7.4) with the initial scaling
+//! γ = ⟨s, y⟩/⟨y, y⟩ of the newest pair (Shanno–Phua) or a fixed γ. The
+//! approximation is symmetric positive definite for the metric as long as
+//! every stored pair has ⟨s, y⟩ > 0, which [`update`] enforces; that is what
+//! preconditioned CG and truncated CG require.
 //!
-//! # Riemannian Transport
+//! Stored pairs are moved to the new tangent space by the manifold's
+//! vector transport T after each accepted step. All buffers live in the
+//! workspace: `apply` and `update` do not allocate.
 //!
-//! After each accepted step x_old → x_new, all stored pairs are
-//! parallel-transported from T_{x_old} ℳ to T_{x_new} ℳ so that the
-//! two-loop recursion operates in a single tangent space. This is O(m)
-//! transport calls per accepted step — amortised against the O(dim)
-//! Hessian-vector products saved by better conditioning.
+//! [`update`]: super::Preconditioner::update
 
 use std::fmt::Debug;
 
-use crate::{manifold::Manifold, types::Scalar};
+use num_traits::Float;
 
 use super::Preconditioner;
-
-// ════════════════════════════════════════════════════════════════════════════
-//  Configuration
-// ════════════════════════════════════════════════════════════════════════════
+use crate::{manifold::Manifold, types::Scalar};
 
 /// Limited-memory BFGS preconditioner.
 ///
-/// Stores only configuration; all mutable state lives in
-/// [`LbfgsWorkspace`], allocated once by the solver.
-///
-/// # Example
-///
-/// ```ignore
-/// let pre = LbfgsPreconditioner::new(10);  // 10 curvature pairs
-/// let solver = TrustRegion::new(config).with_preconditioner(pre);
-/// ```
+/// Holds the configuration; the curvature pairs live in [`LbfgsWorkspace`].
 #[derive(Debug, Clone)]
-pub struct LbfgsPreconditioner {
-	/// Maximum number of stored (s, y) curvature pairs.
+pub struct LbfgsPreconditioner<T: Scalar> {
+	/// Maximum number of stored pairs.
 	memory: usize,
-	/// Initial inverse Hessian scaling strategy.
-	/// When `None`, uses the Shanno–Phua auto-scaling:
-	///   γ = ⟨s_latest, y_latest⟩ / ⟨y_latest, y_latest⟩
-	/// When `Some(γ)`, uses the fixed value γ for H₀ = γ I.
-	initial_scale: Option<f64>,
+	/// Fixed initial scaling γ, or `None` for Shanno–Phua scaling.
+	initial_scale: Option<T>,
 }
 
-impl LbfgsPreconditioner {
-	/// Creates a new L-BFGS preconditioner with the given memory depth.
+impl<T: Scalar> LbfgsPreconditioner<T> {
+	/// Creates the preconditioner with `memory` pairs (5 to 20 is typical).
 	///
-	/// A memory of 5–20 is typical. Larger values give a better Hessian
-	/// approximation at the cost of O(m × dim) storage and O(m) inner
-	/// products per `apply`.
-	#[inline]
+	/// # Panics
+	///
+	/// Panics if `memory` is 0.
 	pub fn new(memory: usize) -> Self {
 		assert!(memory > 0, "L-BFGS memory must be at least 1");
 		Self {
@@ -65,98 +52,71 @@ impl LbfgsPreconditioner {
 		}
 	}
 
-	/// Overrides the automatic Shanno–Phua scaling with a fixed γ.
-	///
-	/// H₀ = γ I is used as the initial inverse Hessian in the two-loop
-	/// recursion. Set to `1.0` for the identity (no initial scaling).
-	#[inline]
-	pub fn with_initial_scale(mut self, gamma: f64) -> Self {
+	/// Uses H₀ = γI instead of the Shanno–Phua scaling.
+	#[must_use]
+	pub fn with_initial_scale(mut self, gamma: T) -> Self {
 		self.initial_scale = Some(gamma);
 		self
 	}
 }
 
-// ════════════════════════════════════════════════════════════════════════════
-//  Workspace (all mutable state + scratch buffers)
-// ════════════════════════════════════════════════════════════════════════════
-
-/// Pre-allocated workspace for [`LbfgsPreconditioner`].
-///
-/// Contains the curvature pair ring buffer and scratch buffers for the
-/// two-loop recursion. Allocated once; zero heap allocation thereafter.
+/// Workspace of [`LbfgsPreconditioner`]: the ring buffer of pairs and the
+/// scratch of the recursion.
+#[derive(Debug)]
 pub struct LbfgsWorkspace<TV, T> {
-	// ── Ring buffer of curvature pairs ───────────────────────────────
-	/// Step vectors sᵢ = T_{x_old→x_new}(step).
-	s_buf: Vec<TV>,
-	/// Gradient difference vectors yᵢ = grad_new − T_{x_old→x_new}(grad_old).
-	y_buf: Vec<TV>,
-	/// Cached ρᵢ = 1 / ⟨yᵢ, sᵢ⟩.
+	s: Vec<TV>,
+	y: Vec<TV>,
 	rho: Vec<T>,
-
-	// ── Ring buffer bookkeeping ──────────────────────────────────────
-	/// Index of the *next* write position (newest = head − 1 mod cap).
-	head: usize,
-	/// Number of valid pairs currently stored (≤ capacity).
-	len: usize,
-
-	// ── Scratch for two-loop recursion (no allocation in apply) ──────
-	/// α coefficients (one per stored pair).
 	alpha: Vec<T>,
-	/// Scratch tangent vector for the running `q` in the recursion.
-	q: TV,
-
-	// ── Scratch for update (parallel transport) ──────────────────────
-	/// Temporary buffer for transporting vectors.
-	transport_tmp: TV,
-
-	/// Current H₀ scaling factor γ.
+	/// Index of the oldest pair.
+	start: usize,
+	len: usize,
+	scratch: TV,
+	s_new: TV,
+	y_new: TV,
+	/// Current initial scaling γ.
 	gamma: T,
 }
 
 impl<TV, T: Copy> LbfgsWorkspace<TV, T> {
-	/// Returns the ring buffer capacity (= preconditioner memory).
-	#[inline]
-	fn capacity(&self) -> usize {
-		self.s_buf.len()
+	/// Physical index of the i-th oldest pair.
+	fn index(&self, i: usize) -> usize {
+		(self.start + i) % self.s.len()
 	}
 
-	/// Maps a logical index `0..len` (0 = oldest) to a physical ring index.
-	#[inline]
-	fn ring_index(&self, logical: usize) -> usize {
-		let cap = self.capacity();
-		// oldest is at (head - len) mod cap
-		(self.head + cap - self.len + logical) % cap
+	/// Slot that receives the next pair, overwriting the oldest when full.
+	fn next_slot(&mut self) -> usize {
+		if self.len < self.s.len() {
+			self.len += 1;
+			self.index(self.len - 1)
+		} else {
+			let slot = self.start;
+			self.start = (self.start + 1) % self.s.len();
+			slot
+		}
 	}
 }
 
-// ════════════════════════════════════════════════════════════════════════════
-//  Preconditioner impl
-// ════════════════════════════════════════════════════════════════════════════
-
-impl<T: Scalar, M: Manifold<T>> Preconditioner<T, M> for LbfgsPreconditioner {
+impl<T: Scalar, M: Manifold<T>> Preconditioner<T, M> for LbfgsPreconditioner<T> {
 	type Workspace = LbfgsWorkspace<M::TangentVector, T>;
 
 	fn create_workspace(&self, manifold: &M, _proto_point: &M::Point) -> Self::Workspace {
 		let m = self.memory;
 		LbfgsWorkspace {
-			s_buf: (0..m).map(|_| manifold.allocate_tangent()).collect(),
-			y_buf: (0..m).map(|_| manifold.allocate_tangent()).collect(),
+			s: (0..m).map(|_| manifold.allocate_tangent()).collect(),
+			y: (0..m).map(|_| manifold.allocate_tangent()).collect(),
 			rho: vec![T::zero(); m],
-			head: 0,
-			len: 0,
 			alpha: vec![T::zero(); m],
-			q: manifold.allocate_tangent(),
-			transport_tmp: manifold.allocate_tangent(),
-			gamma: T::one(),
+			start: 0,
+			len: 0,
+			scratch: manifold.allocate_tangent(),
+			s_new: manifold.allocate_tangent(),
+			y_new: manifold.allocate_tangent(),
+			gamma: self.initial_scale.unwrap_or_else(T::one),
 		}
 	}
 
-	/// Applies the L-BFGS two-loop recursion: result ← H⁻¹ v.
-	///
-	/// When no curvature pairs are stored yet (cold start), falls back to
-	/// result ← γ v (scaled identity).
-	///
-	/// **Zero allocation.** All work uses pre-allocated workspace buffers.
+	/// `result ← H v` by the two-loop recursion (γv without pairs).
 	fn apply(
 		&self,
 		manifold: &M,
@@ -166,46 +126,24 @@ impl<T: Scalar, M: Manifold<T>> Preconditioner<T, M> for LbfgsPreconditioner {
 		ws: &mut Self::Workspace,
 		man_ws: &mut M::Workspace,
 	) {
-		let m = ws.len;
-
-		// ── Cold start: H₀ = γ I ────────────────────────────────────
-		if m == 0 {
-			manifold.copy_tangent(result, v);
-			manifold.scale_tangent(ws.gamma, result);
-			return;
+		manifold.copy_tangent(result, v);
+		for i in (0..ws.len).rev() {
+			let k = ws.index(i);
+			let a = ws.rho[k] * manifold.inner_product(point, &ws.s[k], result, man_ws);
+			ws.alpha[k] = a;
+			manifold.axpy_tangent(-a, &ws.y[k], result);
 		}
-
-		// ── First loop: q ← v, then walk newest → oldest ────────────
-		// q lives in ws.q to avoid allocation.
-		manifold.copy_tangent(&mut ws.q, v);
-
-		for i in (0..m).rev() {
-			let idx = ws.ring_index(i);
-			// αᵢ = ρᵢ ⟨sᵢ, q⟩
-			let a = ws.rho[idx] * manifold.inner_product(point, &ws.s_buf[idx], &ws.q, man_ws);
-			ws.alpha[idx] = a;
-			// q ← q − αᵢ yᵢ
-			manifold.axpy_tangent(-a, &ws.y_buf[idx], &mut ws.q);
-		}
-
-		// ── Initial scaling: result ← γ q ────────────────────────────
-		manifold.copy_tangent(result, &ws.q);
 		manifold.scale_tangent(ws.gamma, result);
-
-		// ── Second loop: walk oldest → newest ────────────────────────
-		for i in 0..m {
-			let idx = ws.ring_index(i);
-			// β = ρᵢ ⟨yᵢ, result⟩
-			let beta = ws.rho[idx] * manifold.inner_product(point, &ws.y_buf[idx], result, man_ws);
-			// result ← result + (αᵢ − β) sᵢ
-			manifold.axpy_tangent(ws.alpha[idx] - beta, &ws.s_buf[idx], result);
+		for i in 0..ws.len {
+			let k = ws.index(i);
+			let b = ws.rho[k] * manifold.inner_product(point, &ws.y[k], result, man_ws);
+			manifold.axpy_tangent(ws.alpha[k] - b, &ws.s[k], result);
 		}
 	}
 
-	/// Stores a new curvature pair and transports all existing pairs.
-	///
-	/// **Transport cost**: O(len) parallel transport calls.
-	/// **Zero allocation**: all tangent vectors are pre-allocated in workspace.
+	/// Transports the stored pairs to T_{x_new} ℳ and adds the new pair if
+	/// ⟨s, y⟩ > √ε ‖s‖‖y‖: a pair that keeps H positive definite and whose
+	/// curvature is not dominated by rounding.
 	fn update(
 		&mut self,
 		manifold: &M,
@@ -217,109 +155,36 @@ impl<T: Scalar, M: Manifold<T>> Preconditioner<T, M> for LbfgsPreconditioner {
 		ws: &mut Self::Workspace,
 		man_ws: &mut M::Workspace,
 	) {
-		// ── 1. Transport existing pairs to T_{x_new} ℳ ──────────────
 		for i in 0..ws.len {
-			let idx = ws.ring_index(i);
-
-			// s_i ← T_{old→new}(s_i)
-			manifold.vector_transport(
-				old_point,
-				new_point,
-				&ws.s_buf[idx],
-				&mut ws.transport_tmp,
-				man_ws,
-			);
-			manifold.copy_tangent(&mut ws.s_buf[idx], &ws.transport_tmp);
-
-			// y_i ← T_{old→new}(y_i)
-			manifold.vector_transport(
-				old_point,
-				new_point,
-				&ws.y_buf[idx],
-				&mut ws.transport_tmp,
-				man_ws,
-			);
-			manifold.copy_tangent(&mut ws.y_buf[idx], &ws.transport_tmp);
+			let k = ws.index(i);
+			manifold.vector_transport(old_point, new_point, &ws.s[k], &mut ws.scratch, man_ws);
+			std::mem::swap(&mut ws.s[k], &mut ws.scratch);
+			manifold.vector_transport(old_point, new_point, &ws.y[k], &mut ws.scratch, man_ws);
+			std::mem::swap(&mut ws.y[k], &mut ws.scratch);
 		}
 
-		// ── 2. Compute new pair at x_new ─────────────────────────────
-		let slot = ws.head;
-
-		// s_new = T_{old→new}(step)
-		manifold.vector_transport(old_point, new_point, step, &mut ws.s_buf[slot], man_ws);
-
-		// y_new = grad_new − T_{old→new}(grad_old)
-		manifold.vector_transport(
-			old_point,
-			new_point,
-			old_gradient,
-			&mut ws.transport_tmp,
-			man_ws,
-		);
-		manifold.copy_tangent(&mut ws.y_buf[slot], new_gradient);
-		manifold.axpy_tangent(-T::one(), &ws.transport_tmp, &mut ws.y_buf[slot]);
-
-		// ρ = 1 / ⟨y, s⟩ (with safeguard against near-zero denominator)
-		let sy = manifold.inner_product(new_point, &ws.y_buf[slot], &ws.s_buf[slot], man_ws);
-
-		let threshold = T::epsilon() * <T as Scalar>::from_f64(1e6);
-		if sy > threshold {
-			ws.rho[slot] = T::one() / sy;
-
-			// ── 3. Auto-scale γ (Shanno–Phua) ────────────────────────
-			match self.initial_scale {
-				Some(fixed) => {
-					ws.gamma = <T as Scalar>::from_f64(fixed);
-				}
-				None => {
-					let yy =
-						manifold.inner_product(new_point, &ws.y_buf[slot], &ws.y_buf[slot], man_ws);
-					if yy > T::zero() {
-						ws.gamma = sy / yy;
-					}
-				}
-			}
-
-			// ── 4. Advance ring buffer ───────────────────────────────
-			ws.head = (ws.head + 1) % ws.capacity();
-			if ws.len < ws.capacity() {
-				ws.len += 1;
+		// Candidate pair, swapped into the ring only if accepted.
+		manifold.vector_transport(old_point, new_point, step, &mut ws.s_new, man_ws);
+		manifold.vector_transport(old_point, new_point, old_gradient, &mut ws.y_new, man_ws);
+		manifold.scale_tangent(-T::one(), &mut ws.y_new);
+		manifold.add_tangents(&mut ws.y_new, new_gradient);
+		let sy = manifold.inner_product(new_point, &ws.s_new, &ws.y_new, man_ws);
+		let ss = manifold.inner_product(new_point, &ws.s_new, &ws.s_new, man_ws);
+		let yy = manifold.inner_product(new_point, &ws.y_new, &ws.y_new, man_ws);
+		if sy > Float::sqrt(T::EPSILON * ss * yy) {
+			let k = ws.next_slot();
+			std::mem::swap(&mut ws.s[k], &mut ws.s_new);
+			std::mem::swap(&mut ws.y[k], &mut ws.y_new);
+			ws.rho[k] = sy.recip();
+			if self.initial_scale.is_none() {
+				ws.gamma = sy / yy;
 			}
 		}
-		// If sy ≤ threshold, we skip this pair (it would produce a
-		// non-positive-definite update). The ring buffer is unchanged.
 	}
 
-	fn reset(&mut self) {
-		// We can't touch the workspace from here (no access to ws),
-		// but the solver is expected to call create_workspace again
-		// or manually clear the workspace. The trait's reset semantics
-		// are: "the next apply should behave as if no update had occurred".
-		// Solvers should zero ws.len after calling reset.
-		//
-		// A more robust approach: solvers call ws.len = 0 directly,
-		// or we add a `reset_workspace` method. For now, this is a
-		// signal to the solver.
+	fn reset(&mut self, ws: &mut Self::Workspace) {
+		ws.start = 0;
+		ws.len = 0;
+		ws.gamma = self.initial_scale.unwrap_or_else(T::one);
 	}
-
-	#[inline]
-	fn is_identity(&self) -> bool {
-		false
-	}
-}
-
-impl LbfgsWorkspace<(), ()> {
-	// This impl block exists purely to anchor doc-links.
-}
-
-/// Resets the workspace state, discarding all stored curvature pairs.
-///
-/// This is a free function because [`Preconditioner::reset`] does not
-/// receive a workspace reference. Solvers should call this after
-/// `preconditioner.reset()` or directly when they need a fresh start.
-#[inline]
-pub fn reset_lbfgs_workspace<TV, T: Scalar>(ws: &mut LbfgsWorkspace<TV, T>) {
-	ws.head = 0;
-	ws.len = 0;
-	ws.gamma = T::one();
 }

@@ -7,7 +7,9 @@ use riemannopt_core::linalg::{DecompositionOps, MatrixOps, MatrixView, VectorOps
 use riemannopt_core::manifold::{
 	Euclidean, FixedRank, Grassmann, Manifold, Oblique, SPD, Sphere, Stiefel,
 };
-use riemannopt_core::preconditioner::{IdentityPreconditioner, JacobiPreconditioner};
+use riemannopt_core::preconditioner::{
+	IdentityPreconditioner, JacobiPreconditioner, LbfgsPreconditioner,
+};
 use riemannopt_core::prelude::*;
 use riemannopt_core::solver::TerminationReason;
 
@@ -670,4 +672,26 @@ fn sgd_with_jacobi_preconditioner_takes_newton_steps() {
 	);
 	assert_converged(&result, "Preconditioned SGD");
 	assert_close(&result.point, &x_star, 1e-10, "Preconditioned SGD");
+}
+
+/// The L-BFGS preconditioner learns the curvature from accepted steps; the
+/// preconditioned trust region still finds the smallest eigenpair.
+#[test]
+fn trust_region_with_lbfgs_preconditioner() {
+	let (problem, _, lambda_min) = rayleigh(29, 12);
+	let sphere = Sphere::<f64, B>::new(12);
+	let mut pre = LbfgsPreconditioner::new(5);
+	let result = TrustRegion::with_default_config().solve(
+		&problem,
+		&sphere,
+		&random_point(&sphere, 30),
+		&mut pre,
+		&stopping(200, 1e-10),
+	);
+	assert_converged(&result, "Trust region with L-BFGS preconditioner");
+	assert!(
+		(result.value - lambda_min).abs() < 1e-10,
+		"f = {}, λ_min = {lambda_min}",
+		result.value
+	);
 }

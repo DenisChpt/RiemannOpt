@@ -132,16 +132,13 @@ pub trait Preconditioner<T: Scalar, M: Manifold<T>>: Debug + Send + Sync {
 		// Stateless: nothing to do.
 	}
 
-	/// Clears all accumulated internal state.
+	/// Clears the state accumulated in `ws`: the next `apply` behaves as if
+	/// no `update` had occurred.
 	///
-	/// Called when the solver needs a fresh start (e.g. after a restart in
-	/// CG, or on a user-triggered reset). The next `apply` should behave
-	/// as if no prior `update` calls had occurred.
-	///
-	/// Default: no-op.
+	/// Default: no-op (stateless preconditioners).
 	#[inline]
-	fn reset(&mut self) {
-		// Stateless: nothing to do.
+	fn reset(&mut self, ws: &mut Self::Workspace) {
+		let _ = ws;
 	}
 
 	/// Returns `true` if this preconditioner is the identity (P = I).

@@ -50,7 +50,7 @@ use riemannopt_core::types::Scalar;
 #[derive(Debug)]
 pub enum DynPreconditioner {
 	Identity(IdentityPreconditioner),
-	Lbfgs(LbfgsPreconditioner),
+	Lbfgs(LbfgsPreconditioner<f64>),
 	/// Jacobi stores the raw diagonal; the typed preconditioner is
 	/// constructed at dispatch time when the manifold type is known.
 	Jacobi {
