@@ -32,6 +32,7 @@ pub mod types;
 
 // ── Backend modules ──────────────────────────────────────────────────────
 
+#[cfg(feature = "nalgebra-backend")]
 pub mod nalgebra_backend;
 
 #[cfg(feature = "faer-backend")]
@@ -42,16 +43,25 @@ pub mod faer_backend;
 
 // ── Re-exports ───────────────────────────────────────────────────────────
 
-pub use nalgebra_backend::NalgebraBackend;
 pub use traits::{
-	DecompositionOps, LinAlgBackend, MatOf, MatrixOps, MatrixView, RealScalar, VecOf, VectorOps,
-	VectorView,
+	AsElementWise, DecompositionOps, LinAlgBackend, MatOf, MatrixOps, MatrixView, RealScalar,
+	VecOf, VectorOps, VectorView,
 };
 pub use types::{CholeskyResult, EigenResult, QrResult, SvdResult};
 
 #[cfg(feature = "faer-backend")]
 pub use faer_backend::FaerBackend;
-pub use traits::AsElementWise;
+#[cfg(feature = "nalgebra-backend")]
+pub use nalgebra_backend::NalgebraBackend;
+
+/// The `faer` crate, re-exported so that callers build matrices with the
+/// exact version this crate was compiled against.
+#[cfg(feature = "faer-backend")]
+pub use faer;
+/// The `nalgebra` crate, re-exported so that callers build matrices with the
+/// exact version this crate was compiled against.
+#[cfg(feature = "nalgebra-backend")]
+pub use nalgebra;
 
 // ═══════════════════════════════════════════════════════════════════════════
 //  Default backend selection via feature flags
@@ -59,12 +69,16 @@ pub use traits::AsElementWise;
 
 /// The active linear algebra backend, selected by feature flags.
 ///
-/// - With `faer-backend` (default): [`FaerBackend`]
-/// - With `nalgebra-backend`: [`NalgebraBackend`]
+/// [`FaerBackend`] whenever `faer-backend` is enabled, otherwise
+/// [`NalgebraBackend`].
 #[cfg(feature = "faer-backend")]
 pub type DefaultBackend = FaerBackend;
 
-#[cfg(not(feature = "faer-backend"))]
+/// The active linear algebra backend, selected by feature flags.
+///
+/// [`FaerBackend`] whenever `faer-backend` is enabled, otherwise
+/// [`NalgebraBackend`].
+#[cfg(all(feature = "nalgebra-backend", not(feature = "faer-backend")))]
 pub type DefaultBackend = NalgebraBackend;
 
 /// Dense column vector for the active backend.

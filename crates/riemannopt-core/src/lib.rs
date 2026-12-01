@@ -13,7 +13,8 @@
 //! - [`error`]: Error types
 //! - [`types`]: [`Scalar`] trait and numerical constants
 
-#![cfg_attr(not(feature = "std"), no_std)]
+#[cfg(not(any(feature = "faer-backend", feature = "nalgebra-backend")))]
+compile_error!("riemannopt-core needs a linear algebra backend: enable `faer-backend` or `nalgebra-backend`");
 
 pub mod error;
 pub mod linalg;

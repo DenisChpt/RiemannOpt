@@ -9,6 +9,7 @@ use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 
 use riemannopt_core::linalg::{FaerBackend, LinAlgBackend, MatrixOps};
 use riemannopt_core::manifold::{Euclidean, Grassmann, Manifold, Sphere, Stiefel};
+use riemannopt_core::preconditioner::IdentityPreconditioner;
 use riemannopt_core::prelude::*;
 
 type B = FaerBackend;
@@ -50,7 +51,7 @@ fn bench_rosenbrock_lbfgs(c: &mut Criterion) {
 			let stop = StoppingCriterion::new()
 				.with_max_iterations(200)
 				.with_gradient_tolerance(1e-8);
-			b.iter(|| solver.solve(&problem, &euclidean, &point, &stop));
+			b.iter(|| solver.solve(&problem, &euclidean, &point, &mut IdentityPreconditioner, &stop));
 		});
 	}
 	group.finish();
@@ -69,7 +70,7 @@ fn bench_rayleigh_lbfgs(c: &mut Criterion) {
 			let stop = StoppingCriterion::new()
 				.with_max_iterations(200)
 				.with_gradient_tolerance(1e-6);
-			b.iter(|| solver.solve(&problem, &sphere, &point, &stop));
+			b.iter(|| solver.solve(&problem, &sphere, &point, &mut IdentityPreconditioner, &stop));
 		});
 	}
 	group.finish();
@@ -88,7 +89,7 @@ fn bench_rayleigh_trust_region(c: &mut Criterion) {
 			let stop = StoppingCriterion::new()
 				.with_max_iterations(100)
 				.with_gradient_tolerance(1e-6);
-			b.iter(|| solver.solve(&problem, &sphere, &point, &stop));
+			b.iter(|| solver.solve(&problem, &sphere, &point, &mut IdentityPreconditioner, &stop));
 		});
 	}
 	group.finish();
@@ -107,7 +108,7 @@ fn bench_ridge_regression_lbfgs(c: &mut Criterion) {
 			let stop = StoppingCriterion::new()
 				.with_max_iterations(100)
 				.with_gradient_tolerance(1e-8);
-			b.iter(|| solver.solve(&problem, &euclidean, &point, &stop));
+			b.iter(|| solver.solve(&problem, &euclidean, &point, &mut IdentityPreconditioner, &stop));
 		});
 	}
 	group.finish();
@@ -130,7 +131,7 @@ fn bench_procrustes_lbfgs(c: &mut Criterion) {
 			let stop = StoppingCriterion::new()
 				.with_max_iterations(200)
 				.with_gradient_tolerance(1e-6);
-			b.iter(|| solver.solve(&problem, &stiefel, &point, &stop));
+			b.iter(|| solver.solve(&problem, &stiefel, &point, &mut IdentityPreconditioner, &stop));
 		});
 	}
 	group.finish();
@@ -150,7 +151,7 @@ fn bench_brockett_grassmann_lbfgs(c: &mut Criterion) {
 			let stop = StoppingCriterion::new()
 				.with_max_iterations(200)
 				.with_gradient_tolerance(1e-6);
-			b.iter(|| solver.solve(&problem, &grassmann, &point, &stop));
+			b.iter(|| solver.solve(&problem, &grassmann, &point, &mut IdentityPreconditioner, &stop));
 		});
 	}
 	group.finish();
