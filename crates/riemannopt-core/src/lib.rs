@@ -73,3 +73,8 @@ pub mod prelude {
 		Euclidean, FixedRank, Grassmann, Hyperbolic, Oblique, Product, SPD, Sphere, Stiefel,
 	};
 }
+
+/// The examples of the README, run as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

@@ -43,3 +43,8 @@ pub mod prelude {
 		AdSession, AutoDiffMatProblem, AutoDiffProblem, MVar, SVar, VVar,
 	};
 }
+
+/// The examples of the workspace README, run as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+struct ReadmeDoctests;

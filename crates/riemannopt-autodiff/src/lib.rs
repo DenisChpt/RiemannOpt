@@ -33,3 +33,8 @@ pub mod var;
 pub use problem::{AutoDiffMatProblem, AutoDiffProblem};
 pub use session::AdSession;
 pub use var::{MVar, SVar, VVar};
+
+/// The examples of the README, run as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
