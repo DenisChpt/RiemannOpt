@@ -40,6 +40,10 @@ required-features = ["faer-backend"]
 name = "solvers"
 required-features = ["faer-backend"]
 
+[[test]]
+name = "allocations"
+required-features = ["faer-backend"]
+
 [[bench]]
 name = "solver_bench"
 harness = false

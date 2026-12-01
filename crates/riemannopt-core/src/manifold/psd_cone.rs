@@ -14,6 +14,15 @@
 //! Euclidean ones. The retraction is the metric projection of X + V onto the
 //! closed cone (eigenvalues clipped at 0, or at ε in strict mode), which
 //! keeps iterates feasible when a step reaches the boundary.
+//!
+//! The boundary is not part of the manifold. Once an iterate lies on it,
+//! the projection is active along outward directions: t ↦ f(R_X(tV)) no
+//! longer has slope ⟨grad f, V⟩ at 0, the line searches of L-BFGS and CG
+//! stop with `LineSearchFailed`, and trust regions, which only compare
+//! actual and predicted decreases, go on without a convergence guarantee.
+//! The geometry suits problems whose solutions are positive definite; for
+//! rank-deficient solutions, optimise over a factor X = YYᵀ instead
+//! (Burer & Monteiro, 2003), on a Euclidean or oblique manifold.
 
 use num_traits::Float;
 use std::fmt::{self, Debug};
