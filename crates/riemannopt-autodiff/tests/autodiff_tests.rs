@@ -250,15 +250,17 @@ fn backward_sin_cos_s() {
 
 #[test]
 fn backward_abs_s() {
-	let x = VectorOps::from_slice(&[-3.0]);
-	let (_, grad) = eval_grad(
-		|s, xv| {
-			let a = s.sum_v(xv);
-			s.abs_s(a)
-		},
-		&x,
-	);
-	assert_relative_eq!(VectorView::get(&grad, 0), -1.0, epsilon = 1e-10);
+	// |x| has slope sign(x), and 0 (its minimum-norm subgradient) at 0.
+	for (x, slope) in [(-3.0, -1.0), (2.0, 1.0), (0.0, 0.0), (-0.0, 0.0)] {
+		let (_, grad) = eval_grad(
+			|s, xv| {
+				let a = s.sum_v(xv);
+				s.abs_s(a)
+			},
+			&VectorOps::from_slice(&[x]),
+		);
+		assert_eq!(VectorView::get(&grad, 0), slope, "slope of |x| at {x}");
+	}
 }
 
 #[test]

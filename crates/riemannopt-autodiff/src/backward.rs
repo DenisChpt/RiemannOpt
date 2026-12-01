@@ -134,8 +134,16 @@ fn backward_op<T: RealScalar, B: LinAlgBackend<T>>(
 		Op::AbsS { a, out } => {
 			let go = grad.scalar(SVar(out));
 			let va = pool.scalar(SVar(a));
+			// The minimum-norm subgradient: 0 at 0, where signum gives ±1.
+			let slope = if va > T::zero() {
+				T::one()
+			} else if va < T::zero() {
+				-T::one()
+			} else {
+				T::zero()
+			};
 			let ga = grad.scalar_mut(SVar(a));
-			*ga += go * va.signum();
+			*ga += go * slope;
 		}
 
 		// ── Vector ← Vector × Vector ─────────────────────────────────
