@@ -26,7 +26,7 @@ use faer::linalg::householder;
 use faer::linalg::qr::no_pivoting::factor;
 use faer::reborrow::*;
 
-use super::parallel_policy::Policy;
+use super::parallel_policy;
 // ═══════════════════════════════════════════════════════════════════════════
 //  Backend marker type
 // ═══════════════════════════════════════════════════════════════════════════
@@ -640,7 +640,7 @@ macro_rules! impl_faer_matrix_ops {
 					self.as_ref(),
 					x.as_ref().as_mat(),
 					alpha,
-					Policy::get_or_init().gemv(self.nrows(), self.ncols()),
+					parallel_policy::gemv(self.nrows(), self.ncols()),
 				);
 			}
 
@@ -660,7 +660,7 @@ macro_rules! impl_faer_matrix_ops {
 					self.as_ref().transpose(),
 					x.as_ref().as_mat(),
 					alpha,
-					Policy::get_or_init().gemv(self.ncols(), self.nrows()),
+					parallel_policy::gemv(self.ncols(), self.nrows()),
 				);
 			}
 
@@ -672,13 +672,13 @@ macro_rules! impl_faer_matrix_ops {
 					self.as_ref(),
 					x.as_ref().as_mat(),
 					1.0 as $t,
-					Policy::get_or_init().gemv(self.nrows(), self.ncols()),
+					parallel_policy::gemv(self.nrows(), self.ncols()),
 				);
 			}
 
 			#[inline]
 			fn ger(&mut self, alpha: $t, x: &Self::Col, y: &Self::Col) {
-				let par = Policy::get_or_init().gemm(self.nrows(), self.ncols(), 1);
+				let par = parallel_policy::gemm(self.nrows(), self.ncols(), 1);
 				faer::linalg::matmul::matmul(
 					self.as_mut(),
 					faer::Accum::Add,
@@ -723,7 +723,7 @@ macro_rules! impl_faer_matrix_ops {
 
 			#[inline]
 			fn gemm(&mut self, alpha: $t, a: Self::View<'_>, b: Self::View<'_>, beta: $t) {
-				let par = Policy::get_or_init().gemm(self.nrows(), self.ncols(), a.ncols());
+				let par = parallel_policy::gemm(self.nrows(), self.ncols(), a.ncols());
 				if beta == 0.0 {
 					faer::linalg::matmul::matmul(
 						self.as_mut(),
@@ -744,7 +744,7 @@ macro_rules! impl_faer_matrix_ops {
 			#[inline]
 			fn gemm_at(&mut self, alpha: $t, a: Self::View<'_>, b: Self::View<'_>, beta: $t) {
 				let at = a.transpose();
-				let par = Policy::get_or_init().gemm_t(self.nrows(), self.ncols(), a.nrows());
+				let par = parallel_policy::gemm(self.nrows(), self.ncols(), a.nrows());
 				if beta == 0.0 {
 					faer::linalg::matmul::matmul(
 						self.as_mut(),
@@ -779,7 +779,7 @@ macro_rules! impl_faer_matrix_ops {
 			#[inline]
 			fn gemm_bt(&mut self, alpha: $t, a: Self::View<'_>, b: Self::View<'_>, beta: $t) {
 				let bt = b.transpose();
-				let par = Policy::get_or_init().gemm_t(self.nrows(), self.ncols(), a.ncols());
+				let par = parallel_policy::gemm(self.nrows(), self.ncols(), a.ncols());
 				if beta == 0.0 {
 					faer::linalg::matmul::matmul(
 						self.as_mut(),
@@ -875,7 +875,7 @@ macro_rules! impl_faer_decomposition_ops {
 				factor::qr_in_place(
 					self.as_mut(),
 					h_factor.as_mut(),
-					Policy::get_or_init().qr(m, n),
+					parallel_policy::qr(m, n),
 					stack.rb_mut(),
 					Default::default(),
 				);
@@ -898,7 +898,7 @@ macro_rules! impl_faer_decomposition_ops {
 					h_factor.as_ref(),
 					Conj::No,
 					q.as_mut(),
-					Policy::get_or_init().householder_apply(m, k, k),
+					parallel_policy::qr(m, k),
 					stack.rb_mut(),
 				);
 			}

@@ -15,7 +15,6 @@ nalgebra = { workspace = true, optional = true }
 num-traits = { workspace = true }
 rand = { workspace = true }
 rand_distr = { workspace = true }
-rayon = { workspace = true }
 thiserror = { workspace = true }
 
 [features]

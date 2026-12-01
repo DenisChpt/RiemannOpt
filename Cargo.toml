@@ -28,7 +28,6 @@ nalgebra = "0.35"
 num-traits = "0.2"
 rand = "0.10"
 rand_distr = "0.6"
-rayon = "1.12"
 
 # Error handling
 thiserror = "2.0"
