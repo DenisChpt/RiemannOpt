@@ -113,34 +113,6 @@ pub struct LbfgsWorkspace<TV, T> {
 	gamma: T,
 }
 
-/// # Safety
-///
-/// `Send`/`Sync` are safe because `TV` (= `M::TangentVector`) is required
-/// to be `Send + Sync` by the `Manifold` trait, and `T: Scalar` is `Send + Sync`.
-unsafe impl<TV: Send, T: Send> Send for LbfgsWorkspace<TV, T> {}
-unsafe impl<TV: Sync, T: Sync> Sync for LbfgsWorkspace<TV, T> {}
-
-// `Default` is required by the trait bound but never actually used —
-// the solver always calls `create_workspace` which produces a properly
-// sized instance. This impl creates a dummy that will be overwritten.
-impl<TV, T: Default> Default for LbfgsWorkspace<TV, T> {
-	fn default() -> Self {
-		Self {
-			s_buf: Vec::new(),
-			y_buf: Vec::new(),
-			rho: Vec::new(),
-			head: 0,
-			len: 0,
-			alpha: Vec::new(),
-			// SAFETY: these vecs are empty so q / transport_tmp are never
-			// accessed before create_workspace replaces this instance.
-			q: unsafe { std::mem::zeroed() },
-			transport_tmp: unsafe { std::mem::zeroed() },
-			gamma: T::default(),
-		}
-	}
-}
-
 impl<TV, T: Copy> LbfgsWorkspace<TV, T> {
 	/// Returns the ring buffer capacity (= preconditioner memory).
 	#[inline]

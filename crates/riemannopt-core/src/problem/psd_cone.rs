@@ -48,24 +48,6 @@ pub struct NearestCorrelationWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	_phantom: PhantomData<T>,
 }
 
-impl<T: Scalar, B: LinAlgBackend<T>> Default for NearestCorrelationWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			egrad: B::Vector::zeros(0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for NearestCorrelationWorkspace<T, B> where
-	B::Vector: Send
-{
-}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for NearestCorrelationWorkspace<T, B> where
-	B::Vector: Sync
-{
-}
-
 impl<T, B, M> Problem<T, M> for NearestCorrelation<T, B>
 where
 	T: Scalar,
@@ -147,18 +129,6 @@ pub struct MaxCutSDPWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	egrad: B::Vector,
 	_phantom: PhantomData<T>,
 }
-
-impl<T: Scalar, B: LinAlgBackend<T>> Default for MaxCutSDPWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			egrad: B::Vector::zeros(0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for MaxCutSDPWorkspace<T, B> where B::Vector: Send {}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for MaxCutSDPWorkspace<T, B> where B::Vector: Sync {}
 
 impl<T, B, M> Problem<T, M> for MaxCutSDP<T, B>
 where

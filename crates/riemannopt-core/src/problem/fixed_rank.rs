@@ -71,29 +71,6 @@ pub struct MatrixCompletionWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	_phantom: PhantomData<T>,
 }
 
-impl<T: Scalar, B: LinAlgBackend<T>> Default for MatrixCompletionWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			r_omega: B::Matrix::zeros(0, 0),
-			rv: B::Matrix::zeros(0, 0),
-			ut_rv: B::Matrix::zeros(0, 0),
-			u_proj: B::Matrix::zeros(0, 0),
-			ut_r: B::Matrix::zeros(0, 0),
-			vt_proj: B::Matrix::zeros(0, 0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for MatrixCompletionWorkspace<T, B> where
-	B::Matrix: Send
-{
-}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for MatrixCompletionWorkspace<T, B> where
-	B::Matrix: Sync
-{
-}
-
 impl<T, B, M> Problem<T, M> for MatrixCompletion<T>
 where
 	T: Scalar,
@@ -231,29 +208,6 @@ pub struct MatrixSensingWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	ut_e: B::Matrix,
 	vt_proj: B::Matrix,
 	_phantom: PhantomData<T>,
-}
-
-impl<T: Scalar, B: LinAlgBackend<T>> Default for MatrixSensingWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			egrad: B::Matrix::zeros(0, 0),
-			rv: B::Matrix::zeros(0, 0),
-			ut_rv: B::Matrix::zeros(0, 0),
-			u_proj: B::Matrix::zeros(0, 0),
-			ut_e: B::Matrix::zeros(0, 0),
-			vt_proj: B::Matrix::zeros(0, 0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for MatrixSensingWorkspace<T, B> where
-	B::Matrix: Send
-{
-}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for MatrixSensingWorkspace<T, B> where
-	B::Matrix: Sync
-{
 }
 
 impl<T, B, M> Problem<T, M> for MatrixSensing<T, B>

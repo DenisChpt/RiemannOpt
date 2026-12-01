@@ -56,31 +56,6 @@ pub struct PoseWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	_phantom: PhantomData<T>,
 }
 
-impl<T: Scalar, B: LinAlgBackend<T>> Default for PoseWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			rp: B::Matrix::zeros(0, 0),
-			residuals: B::Matrix::zeros(0, 0),
-			egrad_r: B::Matrix::zeros(0, 0),
-			egrad_t: B::Vector::zeros(0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for PoseWorkspace<T, B>
-where
-	B::Matrix: Send,
-	B::Vector: Send,
-{
-}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for PoseWorkspace<T, B>
-where
-	B::Matrix: Sync,
-	B::Vector: Sync,
-{
-}
-
 impl<T, B, M1, M2> Problem<T, Product<M1, M2>> for PoseEstimation<T, B>
 where
 	T: Scalar,
@@ -271,24 +246,6 @@ pub struct CoupledWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	tmp_b: B::Matrix,
 	_phantom: PhantomData<T>,
 }
-
-impl<T: Scalar, B: LinAlgBackend<T>> Default for CoupledWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			a_scaled: B::Matrix::zeros(0, 0),
-			approx: B::Matrix::zeros(0, 0),
-			residual: B::Matrix::zeros(0, 0),
-			egrad_a: B::Matrix::zeros(0, 0),
-			egrad_b: B::Matrix::zeros(0, 0),
-			tmp_a: B::Matrix::zeros(0, 0),
-			tmp_b: B::Matrix::zeros(0, 0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for CoupledWorkspace<T, B> where B::Matrix: Send {}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for CoupledWorkspace<T, B> where B::Matrix: Sync {}
 
 impl<T, B, M1, M2> Problem<T, Product<M1, M2>> for CoupledFactorization<T, B>
 where

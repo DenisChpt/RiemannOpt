@@ -48,16 +48,12 @@ pub trait Manifold<T: Scalar>: Debug + Send + Sync {
 	/// Manifolds that need temporary buffers define a concrete
 	/// workspace type here. Manifolds with no extra buffer needs use `()`,
 	/// which is a zero-sized type — the compiler eliminates it entirely.
-	type Workspace: Default + Send + Sync;
+	type Workspace: Send + Sync;
 
 	/// Creates a workspace sized for the given prototype point.
 	///
-	/// The default implementation returns `Default::default()`, which is
-	/// a no-op for `()`.
-	#[inline]
-	fn create_workspace(&self, _proto_point: &Self::Point) -> Self::Workspace {
-		Self::Workspace::default()
-	}
+	/// Called once, before any hot-path operation that takes the workspace.
+	fn create_workspace(&self, proto_point: &Self::Point) -> Self::Workspace;
 	/// Returns a human-readable name for the manifold.
 	fn name(&self) -> &str;
 

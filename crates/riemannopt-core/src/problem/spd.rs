@@ -78,34 +78,6 @@ pub struct FrechetMeanWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	_phantom: PhantomData<T>,
 }
 
-impl<T: Scalar, B: LinAlgBackend<T>> Default for FrechetMeanWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			egrad: B::Matrix::zeros(0, 0),
-			a_inv: B::Matrix::zeros(0, 0),
-			product: B::Matrix::zeros(0, 0),
-			eigenvectors: B::Matrix::zeros(0, 0),
-			eigenvalues: B::Vector::zeros(0),
-			tmp: B::Matrix::zeros(0, 0),
-			log_result: B::Matrix::zeros(0, 0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for FrechetMeanWorkspace<T, B>
-where
-	B::Matrix: Send,
-	B::Vector: Send,
-{
-}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for FrechetMeanWorkspace<T, B>
-where
-	B::Matrix: Sync,
-	B::Vector: Sync,
-{
-}
-
 impl<T, B, M> Problem<T, M> for FrechetMean<T, B>
 where
 	T: Scalar,
@@ -227,29 +199,6 @@ pub struct MetricLearningWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	_phantom: PhantomData<T>,
 }
 
-impl<T: Scalar, B: LinAlgBackend<T>> Default for MetricLearningWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			egrad: B::Matrix::zeros(0, 0),
-			md: B::Vector::zeros(0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for MetricLearningWorkspace<T, B>
-where
-	B::Matrix: Send,
-	B::Vector: Send,
-{
-}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for MetricLearningWorkspace<T, B>
-where
-	B::Matrix: Sync,
-	B::Vector: Sync,
-{
-}
-
 impl<T, B, M> Problem<T, M> for MetricLearning<T, B>
 where
 	T: Scalar,
@@ -360,33 +309,6 @@ pub struct GMMWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	eigenvalues: B::Vector,
 	eigenvectors: B::Matrix,
 	_phantom: PhantomData<T>,
-}
-
-impl<T: Scalar, B: LinAlgBackend<T>> Default for GMMWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			sigma_inv: B::Matrix::zeros(0, 0),
-			egrad: B::Matrix::zeros(0, 0),
-			inv_scatter: B::Matrix::zeros(0, 0),
-			tmp: B::Matrix::zeros(0, 0),
-			eigenvalues: B::Vector::zeros(0),
-			eigenvectors: B::Matrix::zeros(0, 0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for GMMWorkspace<T, B>
-where
-	B::Matrix: Send,
-	B::Vector: Send,
-{
-}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for GMMWorkspace<T, B>
-where
-	B::Matrix: Sync,
-	B::Vector: Sync,
-{
 }
 
 impl<T, B, M> Problem<T, M> for GaussianMixtureCovariance<T, B>

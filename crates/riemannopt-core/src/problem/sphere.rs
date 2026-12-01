@@ -41,19 +41,6 @@ pub struct RayleighWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	_phantom: PhantomData<T>,
 }
 
-impl<T: Scalar, B: LinAlgBackend<T>> Default for RayleighWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			ax: B::Vector::zeros(0),
-			axi: B::Vector::zeros(0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for RayleighWorkspace<T, B> where B::Vector: Send {}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for RayleighWorkspace<T, B> where B::Vector: Sync {}
-
 impl<T, B, M> Problem<T, M> for RayleighQuotient<T, B>
 where
 	T: Scalar,
@@ -253,24 +240,6 @@ where
 pub struct SphericalKMeansWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	egrad: B::Vector,
 	_phantom: PhantomData<T>,
-}
-
-impl<T: Scalar, B: LinAlgBackend<T>> Default for SphericalKMeansWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			egrad: B::Vector::zeros(0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for SphericalKMeansWorkspace<T, B> where
-	B::Vector: Send
-{
-}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for SphericalKMeansWorkspace<T, B> where
-	B::Vector: Sync
-{
 }
 
 #[derive(Debug, Clone)]

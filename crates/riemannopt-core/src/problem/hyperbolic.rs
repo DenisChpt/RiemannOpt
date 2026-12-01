@@ -100,19 +100,6 @@ pub struct PoincareWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	_phantom: PhantomData<T>,
 }
 
-impl<T: Scalar, B: LinAlgBackend<T>> Default for PoincareWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			egrad: B::Vector::zeros(0),
-			temp_grad: B::Vector::zeros(0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for PoincareWorkspace<T, B> where B::Vector: Send {}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for PoincareWorkspace<T, B> where B::Vector: Sync {}
-
 impl<T, B, M> Problem<T, M> for PoincareEmbedding<T, B>
 where
 	T: Scalar,
@@ -209,24 +196,6 @@ impl<T: Scalar, B: LinAlgBackend<T>> HyperbolicLogisticRegression<T, B> {
 pub struct HyperbolicLRWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	egrad: B::Vector,
 	_phantom: PhantomData<T>,
-}
-
-impl<T: Scalar, B: LinAlgBackend<T>> Default for HyperbolicLRWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			egrad: B::Vector::zeros(0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for HyperbolicLRWorkspace<T, B> where
-	B::Vector: Send
-{
-}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for HyperbolicLRWorkspace<T, B> where
-	B::Vector: Sync
-{
 }
 
 #[inline]

@@ -33,6 +33,9 @@ impl<T: Scalar, M: Manifold<T>> Preconditioner<T, M> for IdentityPreconditioner 
 	type Workspace = ();
 
 	#[inline]
+	fn create_workspace(&self, _manifold: &M, _proto_point: &M::Point) -> Self::Workspace {}
+
+	#[inline]
 	fn apply(
 		&self,
 		manifold: &M,

@@ -44,20 +44,6 @@ pub struct BrockettWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	_phantom: PhantomData<T>,
 }
 
-impl<T: Scalar, B: LinAlgBackend<T>> Default for BrockettWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			ay: B::Matrix::zeros(0, 0),
-			egrad: B::Matrix::zeros(0, 0),
-			ehvp: B::Matrix::zeros(0, 0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for BrockettWorkspace<T, B> where B::Matrix: Send {}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for BrockettWorkspace<T, B> where B::Matrix: Sync {}
-
 impl<T, B, M> Problem<T, M> for BrockettCost<T, B>
 where
 	T: Scalar,
@@ -191,23 +177,6 @@ pub struct RobustPCAWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	wty: B::Matrix,
 	_phantom: PhantomData<T>,
 }
-
-impl<T: Scalar, B: LinAlgBackend<T>> Default for RobustPCAWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			ytd: B::Matrix::zeros(0, 0),
-			yytd: B::Matrix::zeros(0, 0),
-			residual: B::Matrix::zeros(0, 0),
-			egrad: B::Matrix::zeros(0, 0),
-			tmp_np: B::Matrix::zeros(0, 0),
-			wty: B::Matrix::zeros(0, 0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for RobustPCAWorkspace<T, B> where B::Matrix: Send {}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for RobustPCAWorkspace<T, B> where B::Matrix: Sync {}
 
 #[inline]
 fn huber<T: Scalar>(t: T, delta: T) -> T {

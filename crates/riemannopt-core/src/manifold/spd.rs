@@ -131,17 +131,6 @@ pub struct SPDWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	pub eigenvalues: B::Vector,
 }
 
-impl<T: Scalar, B: LinAlgBackend<T>> Default for SPDWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			buf_a: B::Matrix::zeros(0, 0),
-			buf_b: B::Matrix::zeros(0, 0),
-			buf_c: B::Matrix::zeros(0, 0),
-			eigenvalues: B::Vector::zeros(0),
-		}
-	}
-}
-
 // ════════════════════════════════════════════════════════════════════════════
 //  Manifold impl
 // ════════════════════════════════════════════════════════════════════════════

@@ -60,19 +60,6 @@ pub struct RosenbrockWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	_phantom: PhantomData<T>,
 }
 
-impl<T: Scalar, B: LinAlgBackend<T>> Default for RosenbrockWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			egrad: B::Vector::zeros(0),
-			ehvp: B::Vector::zeros(0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for RosenbrockWorkspace<T, B> where B::Vector: Send {}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for RosenbrockWorkspace<T, B> where B::Vector: Sync {}
-
 impl<T, B, M> Problem<T, M> for Rosenbrock<T, B>
 where
 	T: Scalar,
@@ -255,19 +242,6 @@ pub struct RastriginWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	_phantom: PhantomData<T>,
 }
 
-impl<T: Scalar, B: LinAlgBackend<T>> Default for RastriginWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			egrad: B::Vector::zeros(0),
-			ehvp: B::Vector::zeros(0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for RastriginWorkspace<T, B> where B::Vector: Send {}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for RastriginWorkspace<T, B> where B::Vector: Sync {}
-
 impl<T, B, M> Problem<T, M> for Rastrigin<T, B>
 where
 	T: Scalar,
@@ -434,25 +408,6 @@ pub struct RidgeRegressionWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	_phantom: PhantomData<T>,
 }
 
-impl<T: Scalar, B: LinAlgBackend<T>> Default for RidgeRegressionWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			egrad: B::Vector::zeros(0),
-			xtxw: B::Vector::zeros(0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for RidgeRegressionWorkspace<T, B> where
-	B::Vector: Send
-{
-}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for RidgeRegressionWorkspace<T, B> where
-	B::Vector: Sync
-{
-}
-
 impl<T, B, M> Problem<T, M> for RidgeRegression<T, B>
 where
 	T: Scalar,
@@ -591,27 +546,6 @@ pub struct LogisticRegressionWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	egrad: B::Vector,
 	ehvp: B::Vector,
 	_phantom: PhantomData<T>,
-}
-
-impl<T: Scalar, B: LinAlgBackend<T>> Default for LogisticRegressionWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			margins: B::Vector::zeros(0),
-			weights: B::Vector::zeros(0),
-			egrad: B::Vector::zeros(0),
-			ehvp: B::Vector::zeros(0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for LogisticRegressionWorkspace<T, B> where
-	B::Vector: Send
-{
-}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for LogisticRegressionWorkspace<T, B> where
-	B::Vector: Sync
-{
 }
 
 #[inline]

@@ -93,6 +93,9 @@ where
 	type Workspace = ();
 
 	#[inline]
+	fn create_workspace(&self, _proto_point: &Self::Point) -> Self::Workspace {}
+
+	#[inline]
 	fn name(&self) -> &str {
 		"Euclidean"
 	}

@@ -86,16 +86,6 @@ pub struct AutoDiffWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	ehvp: B::Vector,
 }
 
-impl<T: Scalar, B: LinAlgBackend<T>> Default for AutoDiffWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			session: AdSession::new(),
-			egrad: B::Vector::zeros(0),
-			ehvp: B::Vector::zeros(0),
-		}
-	}
-}
-
 impl<T, B, M, F> Problem<T, M> for AutoDiffProblem<T, B, F>
 where
 	T: Scalar,
@@ -257,16 +247,6 @@ pub struct AutoDiffMatWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	session: AdSession<T, B>,
 	egrad: B::Matrix,
 	ehvp: B::Matrix,
-}
-
-impl<T: Scalar, B: LinAlgBackend<T>> Default for AutoDiffMatWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			session: AdSession::new(),
-			egrad: B::Matrix::zeros(0, 0),
-			ehvp: B::Matrix::zeros(0, 0),
-		}
-	}
 }
 
 impl<T, B, M, F> Problem<T, M> for AutoDiffMatProblem<T, B, F>

@@ -72,18 +72,6 @@ pub struct GrassmannWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	pub decomp_scratch: <B::Matrix as DecompositionOps<T>>::ScratchBuffer,
 }
 
-impl<T: Scalar, B: LinAlgBackend<T>> Default for GrassmannWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			pp_mat: B::Matrix::zeros(0, 0),
-			pp_mat2: B::Matrix::zeros(0, 0),
-			np_mat: B::Matrix::zeros(0, 0),
-			qr_h: B::Matrix::zeros(0, 0),
-			decomp_scratch: B::Matrix::create_qr_scratch(0, 0),
-		}
-	}
-}
-
 // ════════════════════════════════════════════════════════════════════════════
 //  Helpers
 // ════════════════════════════════════════════════════════════════════════════

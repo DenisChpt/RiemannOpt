@@ -48,19 +48,6 @@ pub struct ProcrustesWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	_phantom: PhantomData<T>,
 }
 
-impl<T: Scalar, B: LinAlgBackend<T>> Default for ProcrustesWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			egrad: B::Matrix::zeros(0, 0),
-			ehvp: B::Matrix::zeros(0, 0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for ProcrustesWorkspace<T, B> where B::Matrix: Send {}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for ProcrustesWorkspace<T, B> where B::Matrix: Sync {}
-
 impl<T, B, M> Problem<T, M> for OrthogonalProcrustes<T, B>
 where
 	T: Scalar,
@@ -212,19 +199,6 @@ pub struct ICAWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	_phantom: PhantomData<T>,
 }
 
-impl<T: Scalar, B: LinAlgBackend<T>> Default for ICAWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			wtx: B::Matrix::zeros(0, 0),
-			egrad: B::Matrix::zeros(0, 0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for ICAWorkspace<T, B> where B::Matrix: Send {}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for ICAWorkspace<T, B> where B::Matrix: Sync {}
-
 impl<T, B, M> Problem<T, M> for OrthogonalICA<T, B>
 where
 	T: Scalar,
@@ -362,27 +336,6 @@ pub struct OrderedBrockettWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	axi: B::Matrix,
 	ehvp: B::Matrix,
 	_phantom: PhantomData<T>,
-}
-
-impl<T: Scalar, B: LinAlgBackend<T>> Default for OrderedBrockettWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			ax: B::Matrix::zeros(0, 0),
-			egrad: B::Matrix::zeros(0, 0),
-			axi: B::Matrix::zeros(0, 0),
-			ehvp: B::Matrix::zeros(0, 0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for OrderedBrockettWorkspace<T, B> where
-	B::Matrix: Send
-{
-}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for OrderedBrockettWorkspace<T, B> where
-	B::Matrix: Sync
-{
 }
 
 impl<T, B, M> Problem<T, M> for OrderedBrockett<T, B>

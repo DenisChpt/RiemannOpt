@@ -41,15 +41,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub trait Problem<T: Scalar, M: Manifold<T>>: Debug {
 	/// Opaque workspace for intermediate computations.
 	/// Use `()` if none needed.
-	type Workspace: Default + Send + Sync;
+	type Workspace: Send + Sync;
 
 	/// Allocates a workspace sized for the given prototype point.
 	///
 	/// Called once by the solver before the optimization loop.
-	#[inline]
-	fn create_workspace(&self, _manifold: &M, _proto_point: &M::Point) -> Self::Workspace {
-		Self::Workspace::default()
-	}
+	fn create_workspace(&self, manifold: &M, proto_point: &M::Point) -> Self::Workspace;
 
 	/// Evaluates the objective function f(x). **Zero allocation** when
 	/// workspaces are properly sized.
@@ -253,20 +250,6 @@ pub struct QuadraticWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	pub ehvp: B::Vector,
 	_phantom: PhantomData<T>,
 }
-
-impl<T: Scalar, B: LinAlgBackend<T>> Default for QuadraticWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			ax: <B::Vector as VectorOps<T>>::zeros(0),
-			egrad: <B::Vector as VectorOps<T>>::zeros(0),
-			ehvp: <B::Vector as VectorOps<T>>::zeros(0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for QuadraticWorkspace<T, B> where B::Vector: Send {}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for QuadraticWorkspace<T, B> where B::Vector: Sync {}
 
 impl<T, B, M> Problem<T, M> for QuadraticCost<T, B>
 where

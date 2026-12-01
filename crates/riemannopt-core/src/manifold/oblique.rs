@@ -54,6 +54,9 @@ where
 	type Workspace = (); // Columns are processed independently, no large buffers needed
 
 	#[inline]
+	fn create_workspace(&self, _proto_point: &Self::Point) -> Self::Workspace {}
+
+	#[inline]
 	fn name(&self) -> &str {
 		"Oblique"
 	}

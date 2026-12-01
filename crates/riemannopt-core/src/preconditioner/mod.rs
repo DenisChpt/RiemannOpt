@@ -69,15 +69,12 @@ use std::fmt::Debug;
 pub trait Preconditioner<T: Scalar, M: Manifold<T>>: Debug + Send + Sync {
 	/// Opaque workspace for intermediate computations.
 	/// Use `()` if none needed (e.g. [`IdentityPreconditioner`]).
-	type Workspace: Default + Send + Sync;
+	type Workspace: Send + Sync;
 
 	/// Allocates a workspace sized for the given prototype point.
 	///
 	/// Called once by the solver before the optimisation loop.
-	#[inline]
-	fn create_workspace(&self, _manifold: &M, _proto_point: &M::Point) -> Self::Workspace {
-		Self::Workspace::default()
-	}
+	fn create_workspace(&self, manifold: &M, proto_point: &M::Point) -> Self::Workspace;
 
 	/// Applies the preconditioner: result ← P⁻¹ v.
 	///

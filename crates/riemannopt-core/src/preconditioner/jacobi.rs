@@ -1,84 +1,83 @@
 //! Jacobi (diagonal) preconditioner.
 //!
-//! Applies P⁻¹ v = v ⊘ d element-wise, where d is a vector of positive
-//! diagonal scaling factors approximating diag(Hess f). This is the cheapest
-//! non-trivial preconditioner:
+//! Approximates the inverse Hessian by a positive diagonal scaling of the
+//! ambient coordinates followed by the orthogonal projection back onto the
+//! tangent space:
 //!
-//! - **O(n) storage** — one tangent vector for the diagonal.
-//! - **O(n) apply** — a single element-wise division (SIMD-friendly).
-//! - **No transport** — the diagonal is recomputed or fixed, not transported.
+//! ```text
+//! P⁻¹ v = Proj_x(v ⊘ d),     d > 0 element-wise.
+//! ```
 //!
-//! # When to use
+//! The projection is required: an element-wise scaling does not preserve
+//! T_x ℳ in general (on the sphere, `x ⊥ v` does not imply `x ⊥ v ⊘ d`).
 //!
-//! - **Product manifolds** where components have different scales.
-//! - **Diagonally dominant Hessians** (SPD, PSD cone, least-squares).
-//! - **Large-scale problems** where even L-BFGS memory (O(m × n)) is too much.
+//! # Validity
+//!
+//! Preconditioned CG needs P⁻¹ to be self-adjoint and positive definite on
+//! T_x ℳ for the Riemannian metric g_x. For u, v ∈ T_x ℳ and a metric that is a
+//! positive multiple of the ambient Euclidean inner product (embedded
+//! submanifolds with the induced metric, conformal metrics such as the
+//! Poincaré ball), `Proj_x` is g_x-orthogonal, hence
+//!
+//! ```text
+//! g_x(Proj_x(D⁻¹u), v) ∝ ⟨D⁻¹u, v⟩ = ⟨u, D⁻¹v⟩ ∝ g_x(u, Proj_x(D⁻¹v)),
+//! g_x(Proj_x(D⁻¹u), u) ∝ ⟨D⁻¹u, u⟩ > 0 for u ≠ 0.
+//! ```
+//!
+//! For other metrics (e.g. the affine-invariant SPD metric) the operator is
+//! not self-adjoint and the preconditioned recurrences lose their guarantees.
+//!
+//! # Cost
+//!
+//! - **O(n) storage**: the diagonal and one scratch tangent vector.
+//! - **O(n) apply**: one element-wise division and one tangent projection.
 //!
 //! # Diagonal source
 //!
-//! Two modes are supported:
-//!
-//! 1. **Fixed diagonal** — provided at construction, never changes.
-//!    Use when the Hessian structure is known a priori (e.g. regularised
-//!    least-squares where diag(H) ≈ diag(JᵀJ) + λI).
-//!
-//! 2. **Dynamic diagonal** — recomputed via a user callback after each
-//!    accepted step. The callback receives the new point and writes the
-//!    diagonal into a pre-allocated buffer. Zero allocation in the hot path.
+//! 1. **Fixed**: provided at construction, copied into every workspace.
+//! 2. **Dynamic**: recomputed by a user callback at the initial point and
+//!    after each accepted step, written into the pre-allocated workspace.
 
 use std::fmt::{self, Debug};
 
-use crate::{manifold::Manifold, types::Scalar};
-
 use super::Preconditioner;
 use crate::linalg::AsElementWise;
+use crate::{manifold::Manifold, types::Scalar};
 
-// ════════════════════════════════════════════════════════════════════════════
-//  Diagonal source
-// ════════════════════════════════════════════════════════════════════════════
+/// Callback computing the diagonal at a point:
+/// `(manifold, point, diagonal_out, manifold_workspace)`.
+type DiagonalFn<T, M> = dyn Fn(
+		&M,
+		&<M as Manifold<T>>::Point,
+		&mut <M as Manifold<T>>::TangentVector,
+		&mut <M as Manifold<T>>::Workspace,
+	) + Send
+	+ Sync;
 
 /// Strategy for obtaining the preconditioner diagonal.
 enum DiagonalSource<T: Scalar, M: Manifold<T>> {
-	/// Fixed diagonal, set once at construction. The `Option` is `Some`
-	/// until `create_workspace` drains it into the workspace (one-shot move).
-	Fixed(std::cell::UnsafeCell<Option<M::TangentVector>>),
-	/// Recomputed after each accepted step via a user-provided closure.
+	/// Fixed diagonal, set once at construction.
+	Fixed(M::TangentVector),
+	/// Recomputed at the initial point and after each accepted step.
 	///
-	/// Signature: `fn(manifold, point, diagonal_out, manifold_ws)`
-	///
-	/// The closure must write strictly positive values into `diagonal_out`.
-	Dynamic(Box<dyn Fn(&M, &M::Point, &mut M::TangentVector, &mut M::Workspace) + Send + Sync>),
+	/// The closure must write strictly positive values into its output.
+	Dynamic(Box<DiagonalFn<T, M>>),
 }
-
-/// # Safety
-///
-/// `Fixed` wraps an `UnsafeCell` only to allow a one-shot drain in
-/// `create_workspace` (called exactly once, single-threaded, before the
-/// solver loop). The `UnsafeCell` is never accessed concurrently.
-unsafe impl<T: Scalar, M: Manifold<T>> Send for DiagonalSource<T, M> {}
-unsafe impl<T: Scalar, M: Manifold<T>> Sync for DiagonalSource<T, M> {}
 
 impl<T: Scalar, M: Manifold<T>> Debug for DiagonalSource<T, M> {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
-			Self::Fixed(_) => write!(f, "Fixed"),
-			Self::Dynamic(_) => write!(f, "Dynamic(<closure>)"),
+			Self::Fixed(d) => f.debug_tuple("Fixed").field(d).finish(),
+			Self::Dynamic(_) => f.write_str("Dynamic(<closure>)"),
 		}
 	}
 }
 
-// ════════════════════════════════════════════════════════════════════════════
-//  Preconditioner struct
-// ════════════════════════════════════════════════════════════════════════════
-
-/// Jacobi (diagonal) preconditioner.
-///
-/// Stores the diagonal source strategy. The actual diagonal vector lives
-/// in [`JacobiWorkspace`] to support manifold-generic tangent vector types.
+/// Jacobi (diagonal) preconditioner: P⁻¹ v = Proj_x(v ⊘ d).
 pub struct JacobiPreconditioner<T: Scalar, M: Manifold<T>> {
 	source: DiagonalSource<T, M>,
-	/// Floor value: diag entries below this are clamped to avoid division
-	/// by near-zero. Default: `T::epsilon() * 1e6`.
+	/// Entries of d below this value are raised to it, so that the scaling
+	/// stays bounded. Default: `1e6 · ε`.
 	floor: T,
 }
 
@@ -92,83 +91,48 @@ impl<T: Scalar, M: Manifold<T>> Debug for JacobiPreconditioner<T, M> {
 }
 
 impl<T: Scalar, M: Manifold<T>> JacobiPreconditioner<T, M> {
-	/// Creates a Jacobi preconditioner with a fixed diagonal.
-	///
-	/// `diagonal` is a tangent vector whose entries are the positive scaling
-	/// factors d. The preconditioner applies P⁻¹ v = v ⊘ d element-wise.
-	///
-	/// The diagonal is moved into the workspace on the first (and only)
-	/// call to `create_workspace`.
+	/// Creates a Jacobi preconditioner with a fixed diagonal `d`, given in the
+	/// ambient representation of tangent vectors.
 	pub fn fixed(diagonal: M::TangentVector) -> Self {
 		Self {
-			source: DiagonalSource::Fixed(std::cell::UnsafeCell::new(Some(diagonal))),
-			floor: T::epsilon() * <T as Scalar>::from_f64(1e6),
+			source: DiagonalSource::Fixed(diagonal),
+			floor: Self::default_floor(),
 		}
 	}
 
-	/// Creates a Jacobi preconditioner with a dynamic diagonal callback.
-	///
-	/// `compute_diagonal` is called after each accepted step (and once at
-	/// initialisation) to fill the diagonal buffer with strictly positive
-	/// scaling factors.
-	///
-	/// # Callback signature
-	///
-	/// ```ignore
-	/// fn(manifold: &M, point: &M::Point, diag_out: &mut M::TangentVector, man_ws: &mut M::Workspace)
-	/// ```
+	/// Creates a Jacobi preconditioner whose diagonal is recomputed by
+	/// `compute_diagonal(manifold, point, diagonal_out, manifold_ws)` at the
+	/// initial point and after every accepted step.
 	pub fn dynamic<F>(compute_diagonal: F) -> Self
 	where
 		F: Fn(&M, &M::Point, &mut M::TangentVector, &mut M::Workspace) + Send + Sync + 'static,
 	{
 		Self {
 			source: DiagonalSource::Dynamic(Box::new(compute_diagonal)),
-			floor: T::epsilon() * <T as Scalar>::from_f64(1e6),
+			floor: Self::default_floor(),
 		}
 	}
 
-	/// Sets the minimum floor for diagonal entries.
-	///
-	/// Entries below this value are clamped to prevent division-by-zero
-	/// or near-zero in `apply`. Default: `T::epsilon() * 1e6`.
-	#[inline]
+	/// Sets the lower bound applied to every diagonal entry.
+	#[must_use]
 	pub fn with_floor(mut self, floor: T) -> Self {
 		self.floor = floor;
 		self
 	}
-}
 
-// ════════════════════════════════════════════════════════════════════════════
-//  Workspace
-// ════════════════════════════════════════════════════════════════════════════
-
-/// Pre-allocated workspace for [`JacobiPreconditioner`].
-///
-/// Contains the diagonal vector and a scratch buffer. O(2n) memory total.
-pub struct JacobiWorkspace<TV> {
-	/// The diagonal scaling vector d (all entries > 0).
-	diagonal: TV,
-	/// Whether the diagonal has been initialised (either from fixed input
-	/// or from the first dynamic callback call).
-	initialised: bool,
-}
-
-unsafe impl<TV: Send> Send for JacobiWorkspace<TV> {}
-unsafe impl<TV: Sync> Sync for JacobiWorkspace<TV> {}
-
-impl<TV> Default for JacobiWorkspace<TV> {
-	fn default() -> Self {
-		Self {
-			// Will be replaced by create_workspace before any use.
-			diagonal: unsafe { std::mem::zeroed() },
-			initialised: false,
-		}
+	fn default_floor() -> T {
+		T::EPSILON * <T as Scalar>::from_f64(1e6)
 	}
 }
 
-// ════════════════════════════════════════════════════════════════════════════
-//  Preconditioner impl
-// ════════════════════════════════════════════════════════════════════════════
+/// Pre-allocated workspace for [`JacobiPreconditioner`].
+#[derive(Debug)]
+pub struct JacobiWorkspace<TV> {
+	/// The diagonal scaling d (every entry ≥ floor > 0).
+	diagonal: TV,
+	/// Holds v ⊘ d before the projection onto the tangent space.
+	scaled: TV,
+}
 
 impl<T: Scalar, M: Manifold<T>> Preconditioner<T, M> for JacobiPreconditioner<T, M>
 where
@@ -178,80 +142,109 @@ where
 
 	fn create_workspace(&self, manifold: &M, proto_point: &M::Point) -> Self::Workspace {
 		let mut diagonal = manifold.allocate_tangent();
-
 		match &self.source {
-			DiagonalSource::Fixed(cell) => {
-				// One-shot drain: move the stored diagonal into the workspace.
-				// SAFETY: create_workspace is called exactly once, before the
-				// solver loop, on a single thread.
-				let stored = unsafe { &mut *cell.get() };
-				if let Some(d) = stored.take() {
-					diagonal = d;
-				}
-				// Apply floor clamping to the user-provided diagonal.
-				diagonal.ew_clamp_min(self.floor);
-			}
+			DiagonalSource::Fixed(d) => manifold.copy_tangent(&mut diagonal, d),
 			DiagonalSource::Dynamic(compute) => {
 				let mut man_ws = manifold.create_workspace(proto_point);
 				compute(manifold, proto_point, &mut diagonal, &mut man_ws);
-				diagonal.ew_clamp_min(self.floor);
 			}
 		}
-
+		diagonal.ew_clamp_min(self.floor);
 		JacobiWorkspace {
 			diagonal,
-			initialised: true,
+			scaled: manifold.allocate_tangent(),
 		}
 	}
 
-	/// Applies P⁻¹ v = v ⊘ d element-wise.
-	///
-	/// Single-pass, SIMD-friendly: iterates over contiguous slices.
-	/// **Zero allocation.**
 	fn apply(
 		&self,
 		manifold: &M,
-		_point: &M::Point,
+		point: &M::Point,
 		v: &M::TangentVector,
 		result: &mut M::TangentVector,
 		ws: &mut Self::Workspace,
-		_man_ws: &mut M::Workspace,
+		man_ws: &mut M::Workspace,
 	) {
-		debug_assert!(ws.initialised, "Jacobi diagonal not initialised");
-		// result ← v (copy)
-		manifold.copy_tangent(result, v);
-		// result ← result ⊘ diagonal (element-wise divide in-place)
-		result.ew_div_assign(&ws.diagonal);
+		manifold.copy_tangent(&mut ws.scaled, v);
+		ws.scaled.ew_div_assign(&ws.diagonal);
+		manifold.project_tangent(point, &ws.scaled, result, man_ws);
 	}
 
-	/// Recomputes the diagonal for dynamic mode after an accepted step.
-	#[allow(unused_variables)]
 	fn update(
 		&mut self,
 		manifold: &M,
-		old_point: &M::Point,
+		_old_point: &M::Point,
 		new_point: &M::Point,
-		step: &M::TangentVector,
-		old_gradient: &M::TangentVector,
-		new_gradient: &M::TangentVector,
+		_step: &M::TangentVector,
+		_old_gradient: &M::TangentVector,
+		_new_gradient: &M::TangentVector,
 		ws: &mut Self::Workspace,
 		man_ws: &mut M::Workspace,
 	) {
 		if let DiagonalSource::Dynamic(compute) = &self.source {
 			compute(manifold, new_point, &mut ws.diagonal, man_ws);
 			ws.diagonal.ew_clamp_min(self.floor);
-			ws.initialised = true;
 		}
-		// Fixed: diagonal never changes.
+	}
+}
+
+#[cfg(all(test, feature = "faer-backend"))]
+mod tests {
+	use super::*;
+	use crate::linalg::{FaerBackend, VectorOps, VectorView};
+	use crate::manifold::Sphere;
+
+	type Vec64 = <FaerBackend as crate::linalg::LinAlgBackend<f64>>::Vector;
+
+	fn sphere_setup() -> (Sphere<f64, FaerBackend>, Vec64, Vec64) {
+		let sphere = Sphere::<f64, FaerBackend>::new(4);
+		let x = Vec64::from_slice(&[0.5, 0.5, 0.5, 0.5]);
+		// v ⊥ x
+		let v = Vec64::from_slice(&[1.0, -1.0, 2.0, -2.0]);
+		(sphere, x, v)
 	}
 
-	fn reset(&mut self) {
-		// Nothing to do on self; the solver should re-call create_workspace
-		// or the dynamic callback will refresh on the next update.
+	#[test]
+	fn apply_stays_in_tangent_space() {
+		let (sphere, x, v) = sphere_setup();
+		let pre = JacobiPreconditioner::fixed(Vec64::from_slice(&[1.0, 2.0, 4.0, 8.0]));
+		let mut ws = Preconditioner::<f64, _>::create_workspace(&pre, &sphere, &x);
+		let mut man_ws = sphere.create_workspace(&x);
+		let mut z = sphere.allocate_tangent();
+		pre.apply(&sphere, &x, &v, &mut z, &mut ws, &mut man_ws);
+		assert!(
+			x.dot(&z).abs() < 1e-14,
+			"P⁻¹v must be tangent, ⟨x, z⟩ = {}",
+			x.dot(&z)
+		);
 	}
 
-	#[inline]
-	fn is_identity(&self) -> bool {
-		false
+	#[test]
+	fn apply_is_self_adjoint_and_positive() {
+		let (sphere, x, u) = sphere_setup();
+		let w = Vec64::from_slice(&[3.0, 1.0, -1.0, -3.0]);
+		let pre = JacobiPreconditioner::fixed(Vec64::from_slice(&[1.0, 2.0, 4.0, 8.0]));
+		let mut ws = Preconditioner::<f64, _>::create_workspace(&pre, &sphere, &x);
+		let mut man_ws = sphere.create_workspace(&x);
+		let (mut pu, mut pw) = (sphere.allocate_tangent(), sphere.allocate_tangent());
+		pre.apply(&sphere, &x, &u, &mut pu, &mut ws, &mut man_ws);
+		pre.apply(&sphere, &x, &w, &mut pw, &mut ws, &mut man_ws);
+		assert!((pu.dot(&w) - u.dot(&pw)).abs() < 1e-13);
+		assert!(pu.dot(&u) > 0.0);
+	}
+
+	#[test]
+	fn fixed_diagonal_survives_repeated_workspaces() {
+		let (sphere, x, v) = sphere_setup();
+		let pre = JacobiPreconditioner::fixed(Vec64::from_slice(&[2.0, 2.0, 2.0, 2.0]));
+		for _ in 0..2 {
+			let mut ws = Preconditioner::<f64, _>::create_workspace(&pre, &sphere, &x);
+			let mut man_ws = sphere.create_workspace(&x);
+			let mut z = sphere.allocate_tangent();
+			pre.apply(&sphere, &x, &v, &mut z, &mut ws, &mut man_ws);
+			for i in 0..4 {
+				assert!((z.get(i) - 0.5 * v.get(i)).abs() < 1e-15);
+			}
+		}
 	}
 }

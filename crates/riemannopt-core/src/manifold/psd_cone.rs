@@ -31,17 +31,6 @@ pub struct PSDConeWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	pub eigenvalues: B::Vector,
 }
 
-impl<T: Scalar, B: LinAlgBackend<T>> Default for PSDConeWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			mat_a: B::Matrix::zeros(0, 0),
-			mat_b: B::Matrix::zeros(0, 0),
-			eigenvectors: B::Matrix::zeros(0, 0),
-			eigenvalues: B::Vector::zeros(0),
-		}
-	}
-}
-
 // ════════════════════════════════════════════════════════════════════════════
 //  PSDCone struct
 // ════════════════════════════════════════════════════════════════════════════

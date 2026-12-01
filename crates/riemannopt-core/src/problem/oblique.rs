@@ -48,19 +48,6 @@ pub struct DictLearnWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	_phantom: PhantomData<T>,
 }
 
-impl<T: Scalar, B: LinAlgBackend<T>> Default for DictLearnWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			egrad: B::Matrix::zeros(0, 0),
-			ehvp: B::Matrix::zeros(0, 0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for DictLearnWorkspace<T, B> where B::Matrix: Send {}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for DictLearnWorkspace<T, B> where B::Matrix: Sync {}
-
 impl<T, B, M> Problem<T, M> for DictionaryLearning<T, B>
 where
 	T: Scalar,
@@ -181,19 +168,6 @@ pub struct ObliqueICAWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	egrad: B::Matrix,
 	_phantom: PhantomData<T>,
 }
-
-impl<T: Scalar, B: LinAlgBackend<T>> Default for ObliqueICAWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			wtx: B::Matrix::zeros(0, 0),
-			egrad: B::Matrix::zeros(0, 0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for ObliqueICAWorkspace<T, B> where B::Matrix: Send {}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for ObliqueICAWorkspace<T, B> where B::Matrix: Sync {}
 
 impl<T, B, M> Problem<T, M> for ObliqueICA<T, B>
 where
@@ -322,25 +296,6 @@ pub struct PhaseRetrievalWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	ax: B::Matrix,
 	egrad: B::Matrix,
 	_phantom: PhantomData<T>,
-}
-
-impl<T: Scalar, B: LinAlgBackend<T>> Default for PhaseRetrievalWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			ax: B::Matrix::zeros(0, 0),
-			egrad: B::Matrix::zeros(0, 0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for PhaseRetrievalWorkspace<T, B> where
-	B::Matrix: Send
-{
-}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for PhaseRetrievalWorkspace<T, B> where
-	B::Matrix: Sync
-{
 }
 
 impl<T, B, M> Problem<T, M> for PhaseRetrieval<T, B>

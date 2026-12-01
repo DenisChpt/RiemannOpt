@@ -94,34 +94,6 @@ pub struct FixedRankWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	pub decomp_scratch: <B::Matrix as DecompositionOps<T>>::ScratchBuffer,
 }
 
-impl<T: Scalar, B: LinAlgBackend<T>> Default for FixedRankWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			tmp_mk: B::Matrix::zeros(0, 0),
-			tmp_nk: B::Matrix::zeros(0, 0),
-			tmp_kk: B::Matrix::zeros(0, 0),
-			tmp_vec_k: B::Vector::zeros(0),
-			qr_h: B::Matrix::zeros(0, 0),
-			decomp_scratch: B::Matrix::create_qr_scratch(0, 0),
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for FixedRankWorkspace<T, B>
-where
-	B::Matrix: Send,
-	B::Vector: Send,
-	<B::Matrix as DecompositionOps<T>>::ScratchBuffer: Send,
-{
-}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for FixedRankWorkspace<T, B>
-where
-	B::Matrix: Sync,
-	B::Vector: Sync,
-	<B::Matrix as DecompositionOps<T>>::ScratchBuffer: Sync,
-{
-}
-
 // ════════════════════════════════════════════════════════════════════════════
 //  Helpers
 // ════════════════════════════════════════════════════════════════════════════
