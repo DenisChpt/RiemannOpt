@@ -1,7 +1,7 @@
 use pyo3::prelude::*;
 use riemannopt_core::solver::SolverResult;
 
-use crate::convert::{col_to_numpy_1d, mat_to_numpy_2d, Mat64, Vec64};
+use crate::convert::{Mat64, Vec64, col_to_numpy_1d, mat_to_numpy_2d};
 
 /// Internal storage for the solution point.
 pub(crate) enum PointData {

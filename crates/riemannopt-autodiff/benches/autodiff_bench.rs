@@ -7,7 +7,7 @@
 //! - Session overhead across problem sizes
 //! - Zero-alloc verification (2nd iteration should be as fast as 1st)
 
-use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
+use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 
 use riemannopt_core::linalg::{FaerBackend, LinAlgBackend, MatrixOps};
 use riemannopt_core::manifold::{Euclidean, Manifold, Sphere};

@@ -92,11 +92,7 @@ impl CpuInfo {
 				}
 			}
 		}
-		if logical >= 4 {
-			logical / 2
-		} else {
-			logical
-		}
+		if logical >= 4 { logical / 2 } else { logical }
 	}
 
 	fn detect_simd_width() -> u32 {

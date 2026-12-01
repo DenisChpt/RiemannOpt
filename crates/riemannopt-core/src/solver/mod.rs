@@ -49,9 +49,9 @@ pub mod trust_region;
 
 pub use adam::{Adam, AdamConfig};
 pub use conjugate_gradient::{CGConfig, ConjugateGradient};
-pub use lbfgs::{LBFGSConfig, LBFGS};
+pub use lbfgs::{LBFGS, LBFGSConfig};
 pub use newton::{Newton, NewtonConfig};
-pub use sgd::{MomentumMethod, SGDConfig, SGD};
+pub use sgd::{MomentumMethod, SGD, SGDConfig};
 pub use trust_region::{TrustRegion, TrustRegionConfig};
 
 use crate::{manifold::Manifold, preconditioner::Preconditioner, problem::Problem, types::Scalar};

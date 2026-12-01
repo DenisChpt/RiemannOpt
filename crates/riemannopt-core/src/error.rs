@@ -336,9 +336,11 @@ mod tests {
 		let optimizer_err: OptimizerError = manifold_err.into();
 
 		assert!(matches!(optimizer_err, OptimizerError::ManifoldError(_)));
-		assert!(optimizer_err
-			.to_string()
-			.contains("Manifold operation failed"));
+		assert!(
+			optimizer_err
+				.to_string()
+				.contains("Manifold operation failed")
+		);
 		assert!(optimizer_err.to_string().contains("not on sphere"));
 	}
 

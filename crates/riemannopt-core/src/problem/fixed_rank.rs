@@ -10,8 +10,8 @@ use std::marker::PhantomData;
 use crate::{
 	linalg::{LinAlgBackend, MatrixOps, MatrixView, VectorOps, VectorView},
 	manifold::{
-		fixed_rank::{FixedRankPoint, FixedRankTangent},
 		Manifold,
+		fixed_rank::{FixedRankPoint, FixedRankTangent},
 	},
 	problem::Problem,
 	types::Scalar,

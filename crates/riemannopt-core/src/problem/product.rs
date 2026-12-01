@@ -9,7 +9,7 @@ use std::marker::PhantomData;
 
 use crate::{
 	linalg::{LinAlgBackend, MatrixOps, MatrixView, RealScalar, VectorOps, VectorView},
-	manifold::{product::Product, Manifold},
+	manifold::{Manifold, product::Product},
 	problem::Problem,
 	types::Scalar,
 };

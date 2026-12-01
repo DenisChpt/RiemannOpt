@@ -54,7 +54,7 @@ pub trait Problem<T: Scalar, M: Manifold<T>>: Debug {
 	/// Evaluates the objective function f(x). **Zero allocation** when
 	/// workspaces are properly sized.
 	fn cost(&self, point: &M::Point, ws: &mut Self::Workspace, manifold_ws: &mut M::Workspace)
-		-> T;
+	-> T;
 
 	/// Computes the Riemannian gradient grad f(x) ∈ T_x ℳ in-place.
 	fn riemannian_gradient(

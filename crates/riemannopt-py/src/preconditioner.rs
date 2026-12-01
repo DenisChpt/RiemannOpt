@@ -100,6 +100,9 @@ where
 /// For Jacobi, a typed `JacobiPreconditioner` is constructed on the fly
 /// from the raw diagonal and the concrete manifold `$m`.
 ///
+/// `$pre` must be a `&mut DynPreconditioner`; `$p` is bound as `&mut` to
+/// the concrete preconditioner through the default binding mode.
+///
 /// Usage:
 /// ```ignore
 /// with_preconditioner!(pre, manifold_ref, |p| {
@@ -109,12 +112,9 @@ where
 macro_rules! with_preconditioner {
 	($pre:expr, $m:expr, |$p:ident| $body:expr) => {
 		match $pre {
-			DynPreconditioner::Identity(ref mut $p) => $body,
-			DynPreconditioner::Lbfgs(ref mut $p) => $body,
-			DynPreconditioner::Jacobi {
-				ref diagonal,
-				floor,
-			} => {
+			DynPreconditioner::Identity($p) => $body,
+			DynPreconditioner::Lbfgs($p) => $body,
+			DynPreconditioner::Jacobi { diagonal, floor } => {
 				let mut __jacobi = $crate::preconditioner::build_jacobi($m, diagonal, *floor);
 				let $p = &mut __jacobi;
 				$body

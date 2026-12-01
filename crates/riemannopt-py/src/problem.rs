@@ -3,14 +3,14 @@ use pyo3::prelude::*;
 
 use riemannopt_autodiff::{AutoDiffMatProblem, AutoDiffProblem};
 use riemannopt_core::linalg::DefaultBackend;
+use riemannopt_core::problem::QuadraticCost;
 use riemannopt_core::problem::euclidean::Rosenbrock;
 use riemannopt_core::problem::grassmann::BrockettCost;
 use riemannopt_core::problem::sphere::RayleighQuotient;
 use riemannopt_core::problem::stiefel::OrthogonalProcrustes;
-use riemannopt_core::problem::QuadraticCost;
 
-use crate::autodiff::{replay_mat, replay_vec, RecordedGraph};
-use crate::convert::{numpy_1d_to_col, numpy_2d_to_mat, B};
+use crate::autodiff::{RecordedGraph, replay_mat, replay_vec};
+use crate::convert::{B, numpy_1d_to_col, numpy_2d_to_mat};
 
 type VecClosure = Box<
 	dyn Fn(

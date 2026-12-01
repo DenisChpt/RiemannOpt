@@ -2,7 +2,7 @@ use pyo3::prelude::*;
 
 use riemannopt_core::linalg::DefaultBackend;
 use riemannopt_core::manifold::{
-	Euclidean, Grassmann, Hyperbolic, Manifold, Oblique, Sphere, Stiefel, SPD,
+	Euclidean, Grassmann, Hyperbolic, Manifold, Oblique, SPD, Sphere, Stiefel,
 };
 
 use crate::convert::{col_to_numpy_1d, mat_to_numpy_2d};

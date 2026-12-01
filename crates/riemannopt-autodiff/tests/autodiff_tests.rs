@@ -18,7 +18,7 @@ use riemannopt_core::linalg::{
 use riemannopt_core::manifold::{Euclidean, Grassmann, Manifold, Sphere, Stiefel};
 use riemannopt_core::preconditioner::IdentityPreconditioner;
 use riemannopt_core::problem::Problem;
-use riemannopt_core::solver::{LBFGSConfig, SGDConfig, Solver, StoppingCriterion, LBFGS, SGD};
+use riemannopt_core::solver::{LBFGS, LBFGSConfig, SGD, SGDConfig, Solver, StoppingCriterion};
 
 use riemannopt_autodiff::{AdSession, AutoDiffMatProblem, AutoDiffProblem, SVar, VVar};
 
@@ -887,7 +887,7 @@ fn autodiff_mat_problem_brockett_grassmann() {
 	let ad_problem = AutoDiffMatProblem::<f64, B, _>::new(move |s, ym| {
 		let am = s.constant_matrix(&a_cl);
 		let ay = s.mat_mul(am, ym); // AY  (n × p)
-									// Y^T * AY is p×p.  Need transpose of Y.
+		// Y^T * AY is p×p.  Need transpose of Y.
 		let yt = s.transpose_m(ym); // p × n
 		let ytay = s.mat_mul(yt, ay); // p × p
 		let tr = s.trace_m(ytay);

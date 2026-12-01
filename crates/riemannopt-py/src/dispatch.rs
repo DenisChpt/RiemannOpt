@@ -10,10 +10,10 @@ use riemannopt_core::solver::{Solver, StoppingCriterion};
 
 use crate::convert::{Mat64, Vec64};
 use crate::manifold::{DynManifold, PointKind, PyManifold};
-use crate::preconditioner::{with_preconditioner, DynPreconditioner, PyPreconditioner};
+use crate::preconditioner::{DynPreconditioner, PyPreconditioner, with_preconditioner};
 use crate::problem::{DynMatProblem, DynProblem, DynVecProblem, PyProblem};
 use crate::result::PySolverResult;
-use crate::solver::{with_solver, DynSolver, PySolver};
+use crate::solver::{DynSolver, PySolver, with_solver};
 use crate::stopping::PyStoppingCriterion;
 
 // ════════════════════════════════════════════════════════════════════════

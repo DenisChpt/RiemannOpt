@@ -14,7 +14,9 @@
 //! - [`types`]: [`Scalar`] trait and numerical constants
 
 #[cfg(not(any(feature = "faer-backend", feature = "nalgebra-backend")))]
-compile_error!("riemannopt-core needs a linear algebra backend: enable `faer-backend` or `nalgebra-backend`");
+compile_error!(
+	"riemannopt-core needs a linear algebra backend: enable `faer-backend` or `nalgebra-backend`"
+);
 
 pub mod error;
 pub mod linalg;
@@ -60,14 +62,14 @@ pub mod prelude {
 		ICAContrast, OrderedBrockett, OrthogonalICA, OrthogonalProcrustes,
 	};
 	pub use crate::solver::{
-		Adam, AdamConfig, CGConfig, ConjugateGradient, LBFGSConfig, MomentumMethod, Newton,
-		NewtonConfig, SGDConfig, Solver, SolverResult, StoppingCriterion, TerminationReason,
-		TrustRegion, TrustRegionConfig, LBFGS, SGD,
+		Adam, AdamConfig, CGConfig, ConjugateGradient, LBFGS, LBFGSConfig, MomentumMethod, Newton,
+		NewtonConfig, SGD, SGDConfig, Solver, SolverResult, StoppingCriterion, TerminationReason,
+		TrustRegion, TrustRegionConfig,
 	};
 	pub use crate::types::Scalar;
 
 	// Manifold implementations
 	pub use crate::manifold::{
-		Euclidean, FixedRank, Grassmann, Hyperbolic, Oblique, Product, Sphere, Stiefel, SPD,
+		Euclidean, FixedRank, Grassmann, Hyperbolic, Oblique, Product, SPD, Sphere, Stiefel,
 	};
 }

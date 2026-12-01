@@ -2,8 +2,8 @@ use pyo3::prelude::*;
 
 use riemannopt_core::solver::sgd::MomentumMethod;
 use riemannopt_core::solver::{
-	Adam, AdamConfig, CGConfig, ConjugateGradient, LBFGSConfig, SGDConfig, TrustRegion,
-	TrustRegionConfig, LBFGS, SGD,
+	Adam, AdamConfig, CGConfig, ConjugateGradient, LBFGS, LBFGSConfig, SGD, SGDConfig, TrustRegion,
+	TrustRegionConfig,
 };
 
 // ════════════════════════════════════════════════════════════════════════
@@ -19,14 +19,17 @@ pub(crate) enum DynSolver {
 }
 
 /// Dispatch on `DynSolver`. Calls $body with $s bound to the concrete solver.
+///
+/// `$dyn` must be a `&mut DynSolver`; `$s` is bound as `&mut` to the
+/// concrete solver through the default binding mode.
 macro_rules! with_solver {
 	($dyn:expr, |$s:ident| $body:expr) => {
 		match $dyn {
-			DynSolver::SGD(ref mut $s) => $body,
-			DynSolver::Adam(ref mut $s) => $body,
-			DynSolver::LBFGS(ref mut $s) => $body,
-			DynSolver::CG(ref mut $s) => $body,
-			DynSolver::TrustRegion(ref mut $s) => $body,
+			DynSolver::SGD($s) => $body,
+			DynSolver::Adam($s) => $body,
+			DynSolver::LBFGS($s) => $body,
+			DynSolver::CG($s) => $body,
+			DynSolver::TrustRegion($s) => $body,
 		}
 	};
 }

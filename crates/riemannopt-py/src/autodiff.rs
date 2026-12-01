@@ -12,7 +12,7 @@ use pyo3::prelude::*;
 use riemannopt_autodiff::{AdSession, MVar, SVar, VVar};
 use riemannopt_core::linalg::DefaultBackend;
 
-use crate::convert::{numpy_1d_to_col, numpy_2d_to_mat, Mat64, Vec64};
+use crate::convert::{Mat64, Vec64, numpy_1d_to_col, numpy_2d_to_mat};
 use crate::problem::PyProblem;
 
 type B = DefaultBackend;
