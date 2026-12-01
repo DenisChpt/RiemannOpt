@@ -34,7 +34,10 @@ use crate::{
 	manifold::Manifold,
 	preconditioner::Preconditioner,
 	problem::Problem,
-	solver::{Solver, SolverResult, StoppingCriterion, TerminationReason},
+	solver::{
+		IterationStatus, Solver, SolverResult, StoppingCriterion, TerminationReason,
+		line_search::Armijo,
+	},
 	types::Scalar,
 };
 
@@ -217,7 +220,7 @@ impl<T: Scalar> Newton<T> {
 
 impl<T: Scalar> Solver<T> for Newton<T> {
 	fn name(&self) -> &str {
-		"Riemannian Newton (tCG)"
+		"Riemannian Newton (truncated CG)"
 	}
 
 	fn solve<M, P, Pre>(
@@ -235,63 +238,49 @@ impl<T: Scalar> Solver<T> for Newton<T> {
 	{
 		let start_time = Instant::now();
 		let use_pre = !preconditioner.is_identity();
+		let line_search = Armijo {
+			sufficient_decrease: self.config.armijo_c,
+			contraction: self.config.backtrack_rho,
+			max_evaluations: 50,
+		};
 
-		// ════════════════════════════════════════════════════════════════════
-		// 1. Memory Allocation (Cold Path)
-		// ════════════════════════════════════════════════════════════════════
-		let mut current_point = initial_point.clone();
-		let mut candidate_point = manifold.allocate_point();
-
+		// ── Allocation ──────────────────────────────────────────────────
+		let mut point = initial_point.clone();
+		let mut trial = manifold.allocate_point();
 		let mut gradient = manifold.allocate_tangent();
+		let mut previous_gradient = manifold.allocate_tangent();
 		let mut direction = manifold.allocate_tangent();
-
-		// tCG buffers. After tCG returns, cg_r is reused as line-search
-		// scratch and cg_z doubles as old_gradient storage for preconditioner
-		// update — zero extra allocation.
+		let mut step = manifold.allocate_tangent();
 		let mut cg_r = manifold.allocate_tangent();
 		let mut cg_z = manifold.allocate_tangent();
 		let mut cg_p = manifold.allocate_tangent();
 		let mut cg_hp = manifold.allocate_tangent();
+		let mut prob_ws = problem.create_workspace(manifold, &point);
+		let mut man_ws = manifold.create_workspace(&point);
+		let mut pre_ws = preconditioner.create_workspace(manifold, &point);
 
-		let mut prob_ws = problem.create_workspace(manifold, &current_point);
-		let mut man_ws = manifold.create_workspace(&current_point);
-		let mut pre_ws = preconditioner.create_workspace(manifold, &current_point);
+		// ── Initial state ───────────────────────────────────────────────
+		let mut cost =
+			problem.cost_and_gradient(manifold, &point, &mut gradient, &mut prob_ws, &mut man_ws);
+		let mut grad_norm = manifold.norm(&point, &gradient, &mut man_ws);
+		let mut status = IterationStatus {
+			iteration: 0,
+			function_evaluations: 1,
+			cost,
+			previous_cost: None,
+			gradient_norm: grad_norm,
+			step_norm: None,
+			elapsed: start_time.elapsed(),
+		};
+		let mut gradient_evaluations = 1;
+		let mut termination = stopping_criterion.check(&status);
 
-		// ════════════════════════════════════════════════════════════════════
-		// 2. Initialization
-		// ════════════════════════════════════════════════════════════════════
-		let mut current_cost = problem.cost_and_gradient(
-			manifold,
-			&current_point,
-			&mut gradient,
-			&mut prob_ws,
-			&mut man_ws,
-		);
-		let mut grad_norm = manifold.norm(&current_point, &gradient, &mut man_ws);
-
-		let mut iteration = 0;
-		let mut fn_evals = 1;
-		let mut grad_evals = 1;
-		let mut termination = TerminationReason::MaxIterations;
-
-		let grad_tol = stopping_criterion
-			.gradient_tolerance
-			.unwrap_or(T::DEFAULT_GRADIENT_TOLERANCE);
-		let max_iter = stopping_criterion.max_iterations.unwrap_or(usize::MAX);
-
-		if grad_norm <= grad_tol {
-			termination = TerminationReason::Converged;
-		}
-
-		// ════════════════════════════════════════════════════════════════════
-		// 3. Optimization Loop (Hot Path — Zero Allocation)
-		// ════════════════════════════════════════════════════════════════════
-		while termination == TerminationReason::MaxIterations && iteration < max_iter {
-			// -- A. Solve Newton System (preconditioned tCG) --
+		while termination.is_none() {
+			// ── Newton direction by truncated CG ────────────────────────
 			self.solve_newton_system(
 				problem,
 				manifold,
-				&current_point,
+				&point,
 				&gradient,
 				grad_norm,
 				&mut direction,
@@ -305,118 +294,73 @@ impl<T: Scalar> Solver<T> for Newton<T> {
 				&mut prob_ws,
 				&mut man_ws,
 			);
-
-			// Fallback to steepest descent if tCG produced a non-descent direction
-			let mut dir_deriv =
-				manifold.inner_product(&current_point, &gradient, &direction, &mut man_ws);
-			if dir_deriv >= T::zero() {
+			let mut slope = manifold.inner_product(&point, &gradient, &direction, &mut man_ws);
+			if slope >= T::zero() {
 				manifold.copy_tangent(&mut direction, &gradient);
 				manifold.scale_tangent(-T::one(), &mut direction);
-				dir_deriv = -(grad_norm * grad_norm);
+				slope = -grad_norm * grad_norm;
 			}
 
-			// -- B. Line Search (Armijo Backtracking) --
-			// Reuse cg_r as scratch for the scaled direction (tCG is done).
-			let scratch = &mut cg_r;
-			let mut alpha = T::one();
-			let mut ls_success = false;
-
-			while alpha > T::MIN_STEP_SIZE {
-				manifold.copy_tangent(scratch, &direction);
-				manifold.scale_tangent(alpha, scratch);
-				manifold.retract(&current_point, scratch, &mut candidate_point, &mut man_ws);
-
-				let candidate_cost = problem.cost(&candidate_point, &mut prob_ws, &mut man_ws);
-				fn_evals += 1;
-
-				if candidate_cost <= current_cost + self.config.armijo_c * alpha * dir_deriv {
-					current_cost = candidate_cost;
-					ls_success = true;
-					break;
-				}
-				alpha *= self.config.backtrack_rho;
-			}
-
-			if !ls_success {
-				termination = TerminationReason::LineSearchFailed;
-				break;
-			}
-
-			// -- C. State Update --
-			// Save old gradient into cg_z for preconditioner update.
-			if use_pre {
-				manifold.copy_tangent(&mut cg_z, &gradient);
-			}
-
-			// O(1) swap. After swap: candidate_point = old point.
-			std::mem::swap(&mut current_point, &mut candidate_point);
-
-			let prev_cost = current_cost;
-			current_cost = problem.cost_and_gradient(
+			// ── Line search from the Newton step α = 1 ──────────────────
+			let outcome = line_search.search(
 				manifold,
-				&current_point,
-				&mut gradient,
+				problem,
+				&point,
+				cost,
+				slope,
+				&direction,
+				T::one(),
+				&mut step,
+				&mut trial,
 				&mut prob_ws,
 				&mut man_ws,
 			);
-			grad_evals += 1;
-			grad_norm = manifold.norm(&current_point, &gradient, &mut man_ws);
+			status.function_evaluations += outcome.evaluations;
+			if !outcome.accepted {
+				termination = Some(TerminationReason::LineSearchFailed);
+				break;
+			}
+			let step_norm = manifold.norm(&point, &step, &mut man_ws);
 
-			// Update preconditioner with new curvature pair.
-			// The actual step is alpha · direction, but direction lives in
-			// T_{old_point}. We use `scratch` (= cg_r) which held the scaled
-			// step (alpha · direction) from the last line-search iteration.
+			// ── Move ────────────────────────────────────────────────────
+			std::mem::swap(&mut point, &mut trial);
+			std::mem::swap(&mut previous_gradient, &mut gradient);
+			problem.riemannian_gradient(manifold, &point, &mut gradient, &mut prob_ws, &mut man_ws);
+			gradient_evaluations += 1;
+			grad_norm = manifold.norm(&point, &gradient, &mut man_ws);
 			if use_pre {
-				// Reconstruct the accepted step: scratch = alpha · direction.
-				// scratch was left at the accepted alpha from the line search.
+				// `trial` now holds the previous iterate.
 				preconditioner.update(
 					manifold,
-					&candidate_point, // x_old (after swap)
-					&current_point,   // x_new
-					scratch,          // step = α·direction ∈ T_{x_old}
-					&cg_z,            // grad_old (saved above)
-					&gradient,        // grad_new
+					&trial,
+					&point,
+					&step,
+					&previous_gradient,
+					&gradient,
 					&mut pre_ws,
 					&mut man_ws,
 				);
 			}
 
-			iteration += 1;
-
-			// -- D. Stopping Criteria Check --
-			if grad_norm <= grad_tol {
-				termination = TerminationReason::Converged;
-			} else if let Some(val_tol) = stopping_criterion.function_tolerance {
-				if <T as Float>::abs(current_cost - prev_cost) < val_tol {
-					termination = TerminationReason::Converged;
-				}
-			} else if let Some(target) = stopping_criterion.target_value {
-				if current_cost <= target {
-					termination = TerminationReason::TargetReached;
-				}
-			} else if let Some(max_time) = stopping_criterion.max_time {
-				if start_time.elapsed() >= max_time {
-					termination = TerminationReason::MaxTime;
-				}
-			} else if let Some(max_fn) = stopping_criterion.max_function_evaluations {
-				if fn_evals >= max_fn {
-					termination = TerminationReason::MaxFunctionEvaluations;
-				}
-			}
+			status.previous_cost = Some(cost);
+			cost = outcome.cost;
+			status.iteration += 1;
+			status.cost = cost;
+			status.gradient_norm = grad_norm;
+			status.step_norm = Some(step_norm);
+			status.elapsed = start_time.elapsed();
+			termination = stopping_criterion.check(&status);
 		}
 
-		// ════════════════════════════════════════════════════════════════════
-		// 4. Return Results
-		// ════════════════════════════════════════════════════════════════════
 		SolverResult::new(
-			current_point,
-			current_cost,
-			iteration,
+			point,
+			cost,
+			status.iteration,
 			start_time.elapsed(),
-			termination,
+			termination.unwrap_or(TerminationReason::MaxIterations),
 		)
-		.with_function_evaluations(fn_evals)
-		.with_gradient_evaluations(grad_evals)
+		.with_function_evaluations(status.function_evaluations)
+		.with_gradient_evaluations(gradient_evaluations)
 		.with_gradient_norm(grad_norm)
 	}
 }

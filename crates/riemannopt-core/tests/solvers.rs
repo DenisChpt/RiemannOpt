@@ -7,8 +7,9 @@ use riemannopt_core::linalg::{DecompositionOps, MatrixOps, MatrixView, VectorOps
 use riemannopt_core::manifold::{
 	Euclidean, FixedRank, Grassmann, Manifold, Oblique, SPD, Sphere, Stiefel,
 };
-use riemannopt_core::preconditioner::IdentityPreconditioner;
+use riemannopt_core::preconditioner::{IdentityPreconditioner, JacobiPreconditioner};
 use riemannopt_core::prelude::*;
+use riemannopt_core::solver::TerminationReason;
 
 fn stopping(max_iterations: usize, gradient_tolerance: f64) -> StoppingCriterion<f64> {
 	StoppingCriterion::new()
@@ -63,7 +64,6 @@ fn assert_rosenbrock_minimum(result: &SolverResult<f64, Vec64>, what: &str) {
 }
 
 #[test]
-#[ignore = "L-BFGS stalls on Rosenbrock from (-1.2, 1)"]
 fn lbfgs_minimises_rosenbrock() {
 	let result = solve(
 		&mut LBFGS::with_default_config(),
@@ -242,7 +242,6 @@ fn rayleigh(seed: u64, n: usize) -> (RayleighQuotient<f64, B>, Mat64, f64) {
 }
 
 #[test]
-#[ignore = "the line search reports a failure once Armijo cannot be satisfied in floating point"]
 fn lbfgs_finds_smallest_eigenpair() {
 	let (problem, a, lambda_min) = rayleigh(4, 8);
 	let sphere = Sphere::<f64, B>::new(8);
@@ -287,7 +286,6 @@ fn trust_region_finds_smallest_eigenvalue() {
 }
 
 #[test]
-#[ignore = "the line search reports a failure once Armijo cannot be satisfied in floating point"]
 fn conjugate_gradient_finds_smallest_eigenvalue() {
 	let (problem, _, lambda_min) = rayleigh(8, 8);
 	let sphere = Sphere::<f64, B>::new(8);
@@ -380,19 +378,32 @@ fn lbfgs_finds_dominant_subspace_on_grassmann() {
 	);
 }
 
+/// Cost-based line searches cannot certify a decrease below the rounding
+/// error ε|f| of the cost, which caps the reachable gradient norm at about
+/// (ε|f| L)^{1/2} for a curvature L (here ≈ 5·10⁻⁷): CG is asked for 10⁻⁶ and
+/// checked against the exact minimum ½(‖D‖²_F − λ₁ − λ₂), λ the eigenvalues
+/// of DDᵀ.
 #[test]
-#[ignore = "the line search reports a failure once Armijo cannot be satisfied in floating point"]
 fn conjugate_gradient_solves_pca_on_grassmann() {
 	let data = random_matrix(&mut rng(13), 6, 30);
+	let mut ddt = Mat64::zeros(6, 6);
+	ddt.gemm_bt(1.0, data.as_view(), data.as_view(), 0.0);
+	let eig = eigenvalues(&ddt);
+	let expected = 0.5 * (MatrixView::frobenius_dot(&data, &data) - eig[5] - eig[4]);
 	let grassmann = Grassmann::<f64, B>::new(6, 2);
 	let result = solve(
 		&mut ConjugateGradient::with_default_config(),
 		&RobustPCA::<f64, B>::pca(data),
 		&grassmann,
 		&random_point(&grassmann, 14),
-		&stopping(1000, 1e-8),
+		&stopping(1000, 1e-6),
 	);
 	assert_converged(&result, "CG");
+	assert!(
+		(result.value - expected).abs() < 1e-10 * expected,
+		"f = {}, expected {expected}",
+		result.value
+	);
 }
 
 #[test]
@@ -426,7 +437,7 @@ fn conjugate_gradient_solves_procrustes_on_stiefel() {
 		&problem,
 		&stiefel,
 		&random_point(&stiefel, 18),
-		&stopping(2000, 1e-8),
+		&stopping(2000, 1e-6),
 	);
 	assert_converged(&result, "CG");
 }
@@ -450,7 +461,6 @@ fn trust_region_solves_ordered_brockett_on_stiefel() {
 }
 
 #[test]
-#[ignore = "the line search reports a failure once Armijo cannot be satisfied in floating point"]
 fn lbfgs_solves_dictionary_learning_on_oblique() {
 	let mut rng = rng(21);
 	let problem = DictionaryLearning::<f64, B>::new(
@@ -528,4 +538,136 @@ fn trust_region_completes_a_low_rank_matrix() {
 	error.sub_assign(&truth);
 	let relative = MatrixView::norm(&error) / MatrixView::norm(&truth);
 	assert!(relative < 1e-9, "‖X − X*‖/‖X*‖ = {relative:e}");
+}
+
+// ── Stopping criteria and preconditioning ───────────────────────────────────
+
+/// The function tolerance compares two different iterates (it used to
+/// compare the cost of the same point twice, stopping after one iteration).
+#[test]
+fn lbfgs_stops_on_function_tolerance_near_the_minimum() {
+	let stop = StoppingCriterion {
+		gradient_tolerance: None,
+		..StoppingCriterion::new()
+			.with_max_iterations(500)
+			.with_function_tolerance(1e-14)
+	};
+	let result = solve(
+		&mut LBFGS::with_default_config(),
+		&Rosenbrock::<f64, B>::new(),
+		&Euclidean::<f64, B>::new(2),
+		&rosenbrock_start(),
+		&stop,
+	);
+	assert_eq!(
+		result.termination_reason,
+		TerminationReason::FunctionTolerance
+	);
+	assert!(
+		result.iterations > 10,
+		"stopped after {} iterations",
+		result.iterations
+	);
+	assert!(result.value < 1e-10, "f = {:e}", result.value);
+}
+
+/// Every budget applies even when tolerances are set.
+#[test]
+fn evaluation_budget_applies_alongside_tolerances() {
+	let stop = StoppingCriterion::new()
+		.with_max_iterations(10_000)
+		.with_gradient_tolerance(1e-300)
+		.with_function_tolerance(1e-300)
+		.with_target_value(-1.0)
+		.with_max_function_evaluations(30);
+	let result = solve(
+		&mut ConjugateGradient::with_default_config(),
+		&Rosenbrock::<f64, B>::new(),
+		&Euclidean::<f64, B>::new(2),
+		&rosenbrock_start(),
+		&stop,
+	);
+	assert_eq!(
+		result.termination_reason,
+		TerminationReason::MaxFunctionEvaluations
+	);
+	assert!(result.function_evaluations >= 30 && result.function_evaluations < 60);
+}
+
+/// A diagonal quadratic with condition number 10⁴: the exact Jacobi
+/// preconditioner makes the preconditioned problem perfectly conditioned.
+fn badly_scaled_quadratic() -> (QuadraticCost<f64, B>, Vec64, Vec64) {
+	let n = 8;
+	let diag = Vec64::from_fn(n, |i| 10f64.powf(4.0 * i as f64 / (n - 1) as f64));
+	let a = Mat64::from_fn(n, n, |i, j| if i == j { diag[i] } else { 0.0 });
+	let b = Vec64::from_fn(n, |i| 1.0 + i as f64);
+	let x_star = Vec64::from_fn(n, |i| -b[i] / diag[i]);
+	(QuadraticCost::new(a, b, 0.0), diag, x_star)
+}
+
+#[test]
+fn trust_region_with_jacobi_preconditioner() {
+	let (problem, diag, x_star) = badly_scaled_quadratic();
+	let manifold = Euclidean::<f64, B>::new(8);
+	let mut pre = JacobiPreconditioner::fixed(diag);
+	let result = TrustRegion::with_default_config().solve(
+		&problem,
+		&manifold,
+		&Vec64::zeros(8),
+		&mut pre,
+		&stopping(50, 1e-10),
+	);
+	assert_converged(&result, "Preconditioned trust region");
+	assert_close(&result.point, &x_star, 1e-9, "Preconditioned trust region");
+	assert!(result.iterations <= 10, "{} iterations", result.iterations);
+}
+
+/// Preconditioning must pay: with the exact Jacobi preconditioner CG needs
+/// far fewer iterations than without (10⁻⁶ is above the rounding floor of
+/// the cost-based line search for this conditioning).
+#[test]
+fn conjugate_gradient_with_jacobi_preconditioner() {
+	let (problem, diag, x_star) = badly_scaled_quadratic();
+	let manifold = Euclidean::<f64, B>::new(8);
+	let stop = stopping(5000, 1e-6);
+	let mut pre = JacobiPreconditioner::fixed(diag);
+	let with = ConjugateGradient::with_default_config().solve(
+		&problem,
+		&manifold,
+		&Vec64::zeros(8),
+		&mut pre,
+		&stop,
+	);
+	let without = solve(
+		&mut ConjugateGradient::with_default_config(),
+		&problem,
+		&manifold,
+		&Vec64::zeros(8),
+		&stop,
+	);
+	assert_converged(&with, "Preconditioned CG");
+	assert_close(&with.point, &x_star, 1e-6, "Preconditioned CG");
+	assert!(
+		4 * with.iterations < without.iterations,
+		"{} iterations with the preconditioner, {} without",
+		with.iterations,
+		without.iterations
+	);
+}
+
+#[test]
+fn sgd_with_jacobi_preconditioner_takes_newton_steps() {
+	let (problem, diag, x_star) = badly_scaled_quadratic();
+	let manifold = Euclidean::<f64, B>::new(8);
+	let mut pre = JacobiPreconditioner::fixed(diag);
+	let config = SGDConfig::new().with_constant_step_size(1.0);
+	let result = SGD::new(config).solve(
+		&problem,
+		&manifold,
+		&Vec64::zeros(8),
+		&mut pre,
+		&stopping(5, 1e-10),
+	);
+	assert_converged(&result, "Preconditioned SGD");
+	assert_close(&result.point, &x_star, 1e-10, "Preconditioned SGD");
 }

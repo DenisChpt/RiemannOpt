@@ -24,18 +24,14 @@
 //!
 //! [`IdentityPreconditioner`]: crate::preconditioner::IdentityPreconditioner
 //!
-//! # Line Search
+//! # Line search
 //!
-//! Uses an adaptive line search inspired by Manopt/Pymanopt:
-//! - The initial step size is normalized by `‖d‖` (direction-invariant).
-//! - After the first iteration, the previous accepted step is reused.
-//! - If accepted on first try or after many backtracks, the initial step
-//!   is doubled for the next iteration (stay aggressive).
-//! - If accepted after exactly one backtrack, the initial step is kept
-//!   (we're in the right ballpark).
-//! - The sufficient decrease parameter defaults to 0.5 (stronger than
-//!   the standard Armijo 1e-4), which ensures high-quality steps that
-//!   preserve conjugacy.
+//! Armijo backtracking with the adaptive initial step of Manopt's
+//! `linesearch_adaptive` (also Pymanopt's `AdaptiveLineSearcher`):
+//! - the first trial step has length `initial_step_size` (α₀ = s/‖d‖);
+//! - afterwards it starts from the previous accepted α, doubled unless that
+//!   search needed exactly one backtrack;
+//! - the sufficient decrease constant defaults to 0.5, as in Manopt.
 
 use num_traits::Float;
 use std::fmt::Debug;
@@ -45,7 +41,10 @@ use crate::{
 	manifold::Manifold,
 	preconditioner::Preconditioner,
 	problem::Problem,
-	solver::{Solver, SolverResult, StoppingCriterion, TerminationReason},
+	solver::{
+		IterationStatus, Solver, SolverResult, StoppingCriterion, TerminationReason,
+		line_search::Armijo,
+	},
 	types::Scalar,
 };
 
@@ -174,6 +173,72 @@ impl<T: Scalar> ConjugateGradient<T> {
 	}
 }
 
+impl<T: Scalar> ConjugateGradient<T> {
+	/// β of the configured method. `z` is P⁻¹g (the gradient g itself
+	/// without preconditioner), `y` = g − τ(g_prev), `d_prev` = τ(d_prev) and
+	/// `prev_g_dot_z` = ⟨g_prev, z_prev⟩, all in T_x ℳ.
+	#[allow(clippy::too_many_arguments)]
+	fn beta<M: Manifold<T>>(
+		&self,
+		manifold: &M,
+		point: &M::Point,
+		z: &M::TangentVector,
+		y: &M::TangentVector,
+		d_prev: &M::TangentVector,
+		g_prev: &M::TangentVector,
+		g_dot_z: T,
+		prev_g_dot_z: T,
+		man_ws: &mut M::Workspace,
+	) -> T {
+		let tiny = T::epsilon();
+		let ratio = |num: T, den: T| {
+			if Float::abs(den) > tiny {
+				num / den
+			} else {
+				T::zero()
+			}
+		};
+		let beta = match self.config.method {
+			ConjugateGradientMethod::FletcherReeves => ratio(g_dot_z, prev_g_dot_z),
+			ConjugateGradientMethod::PolakRibiere => {
+				let b = ratio(manifold.inner_product(point, z, y, man_ws), prev_g_dot_z);
+				if self.config.use_pr_plus {
+					b.max(T::zero())
+				} else {
+					b
+				}
+			}
+			ConjugateGradientMethod::HestenesStiefel => ratio(
+				manifold.inner_product(point, z, y, man_ws),
+				manifold.inner_product(point, d_prev, y, man_ws),
+			)
+			.max(T::zero()),
+			ConjugateGradientMethod::DaiYuan => {
+				ratio(g_dot_z, manifold.inner_product(point, d_prev, y, man_ws))
+			}
+			ConjugateGradientMethod::HagerZhang => {
+				// β = ⟨y − 2d ‖y‖²/⟨d, y⟩, z⟩ / ⟨d, y⟩ (Hager & Zhang, 2005)
+				let dy = manifold.inner_product(point, d_prev, y, man_ws);
+				if Float::abs(dy) <= tiny {
+					T::zero()
+				} else {
+					let yy = manifold.inner_product(point, y, y, man_ws);
+					let zd = manifold.inner_product(point, z, d_prev, man_ws);
+					let zy = manifold.inner_product(point, z, y, man_ws);
+					(zy - <T as Scalar>::from_f64(2.0) * yy * zd / dy) / dy
+				}
+			}
+			ConjugateGradientMethod::LiuStorey => ratio(
+				manifold.inner_product(point, z, y, man_ws),
+				-manifold.inner_product(point, g_prev, d_prev, man_ws),
+			)
+			.max(T::zero()),
+		};
+		let beta = self.config.min_beta.map_or(beta, |m| beta.max(m));
+		self.config.max_beta.map_or(beta, |m| beta.min(m))
+	}
+}
+
 impl<T: Scalar> Solver<T> for ConjugateGradient<T> {
 	fn name(&self) -> &str {
 		match self.config.method {
@@ -207,419 +272,193 @@ impl<T: Scalar> Solver<T> for ConjugateGradient<T> {
 	{
 		let start_time = Instant::now();
 		let use_pre = !preconditioner.is_identity();
+		let line_search = Armijo {
+			sufficient_decrease: self.config.sufficient_decrease,
+			contraction: self.config.contraction_factor,
+			max_evaluations: self.config.ls_max_iterations,
+		};
+		let powell_restarts = Float::is_finite(self.config.orth_value);
 
-		// ════════════════════════════════════════════════════════════════════
-		// 1. Memory Allocation (Cold Path)
-		// ════════════════════════════════════════════════════════════════════
-		let mut current_point = initial_point.clone();
+		// ── Allocation ──────────────────────────────────────────────────
+		let mut point = initial_point.clone();
 		let mut previous_point = manifold.allocate_point();
-		let mut candidate_point = manifold.allocate_point();
-
+		let mut trial = manifold.allocate_point();
 		let mut gradient = manifold.allocate_tangent();
 		let mut prev_gradient = manifold.allocate_tangent();
 		let mut direction = manifold.allocate_tangent();
 		let mut prev_direction = manifold.allocate_tangent();
-
+		let mut step = manifold.allocate_tangent();
 		let mut scratch = manifold.allocate_tangent();
-		let mut cg_z = manifold.allocate_tangent(); // P⁻¹g (unused when Identity)
+		// P⁻¹g; only read when a preconditioner is active.
+		let mut z = manifold.allocate_tangent();
+		let mut prob_ws = problem.create_workspace(manifold, &point);
+		let mut man_ws = manifold.create_workspace(&point);
+		let mut pre_ws = preconditioner.create_workspace(manifold, &point);
 
-		let mut prob_ws = problem.create_workspace(manifold, &current_point);
-		let mut man_ws = manifold.create_workspace(&current_point);
-		let mut pre_ws = preconditioner.create_workspace(manifold, &current_point);
-
-		// ════════════════════════════════════════════════════════════════════
-		// 2. Initialization
-		// ════════════════════════════════════════════════════════════════════
-		let mut current_cost = problem.cost_and_gradient(
-			manifold,
-			&current_point,
-			&mut gradient,
-			&mut prob_ws,
-			&mut man_ws,
-		);
-		let mut grad_norm = manifold.norm(&current_point, &gradient, &mut man_ws);
-
-		let mut iter = 0;
-		let mut fn_evals = 1;
-		let mut grad_evals = 1;
-		let mut termination = TerminationReason::MaxIterations;
-		let mut iterations_since_restart = 0;
-
-		let grad_tol = stopping_criterion
-			.gradient_tolerance
-			.unwrap_or(T::DEFAULT_GRADIENT_TOLERANCE);
-		let max_iter = stopping_criterion.max_iterations.unwrap_or(usize::MAX);
-
-		if grad_norm <= grad_tol {
-			termination = TerminationReason::Converged;
-		}
-
-		// ⟨g_{k-1}, z_{k-1}⟩ from the previous iteration.
-		// When unpreconditioned, equals ⟨g_{k-1}, g_{k-1}⟩.
+		// ── Initial state ───────────────────────────────────────────────
+		let mut cost =
+			problem.cost_and_gradient(manifold, &point, &mut gradient, &mut prob_ws, &mut man_ws);
+		let mut grad_norm = manifold.norm(&point, &gradient, &mut man_ws);
+		let mut status = IterationStatus {
+			iteration: 0,
+			function_evaluations: 1,
+			cost,
+			previous_cost: None,
+			gradient_norm: grad_norm,
+			step_norm: None,
+			elapsed: start_time.elapsed(),
+		};
+		let mut gradient_evaluations = 1;
+		let mut termination = stopping_criterion.check(&status);
 		let mut prev_g_dot_z = T::zero();
+		let mut previous_alpha: Option<T> = None;
+		let mut since_restart = 0;
 
-		// ── Adaptive line search state ───────────────────────────────────
-		let mut ls_prev_alpha: Option<T> = None;
-
-		// ════════════════════════════════════════════════════════════════════
-		// 3. Optimization Loop (Hot Path — Zero Allocation)
-		// ════════════════════════════════════════════════════════════════════
-		while termination == TerminationReason::MaxIterations && iter < max_iter {
-			let grad_norm_sq = grad_norm * grad_norm;
-
-			// ── Preconditioned gradient: z = P⁻¹g ───────────────────────
+		while termination.is_none() {
+			// ── Preconditioned gradient z = P⁻¹g ────────────────────────
 			let g_dot_z = if use_pre {
 				preconditioner.apply(
 					manifold,
-					&current_point,
+					&point,
 					&gradient,
-					&mut cg_z,
+					&mut z,
 					&mut pre_ws,
 					&mut man_ws,
 				);
-				manifold.inner_product(&current_point, &gradient, &cg_z, &mut man_ws)
+				manifold.inner_product(&point, &gradient, &z, &mut man_ws)
 			} else {
-				grad_norm_sq // ⟨g, g⟩ when z = g
+				grad_norm * grad_norm
 			};
+			let z_ref = if use_pre { &z } else { &gradient };
 
-			// -- A. Compute Conjugate Direction --
-			let mut restarted = false;
-
-			// ── Transport (always, as soon as iter > 0) ─────────────
-			let transported = iter > 0;
-			if transported {
+			// ── Direction d = −z + β τ(d_prev) ──────────────────────────
+			let mut restart = status.iteration == 0
+				|| (self.config.restart_period > 0 && since_restart >= self.config.restart_period);
+			if status.iteration > 0 {
 				manifold.vector_transport(
 					&previous_point,
-					&current_point,
+					&point,
 					&prev_gradient,
 					&mut scratch,
 					&mut man_ws,
 				);
 				std::mem::swap(&mut prev_gradient, &mut scratch);
-
 				manifold.vector_transport(
 					&previous_point,
-					&current_point,
+					&point,
 					&prev_direction,
 					&mut scratch,
 					&mut man_ws,
 				);
 				std::mem::swap(&mut prev_direction, &mut scratch);
-			}
-
-			// ── Restart decision ────────────────────────────────────
-			let powell_restart = if transported && self.config.orth_value > T::zero() {
-				let g_dot_g_prev =
-					manifold.inner_product(&current_point, &gradient, &prev_gradient, &mut man_ws);
-				Float::abs(g_dot_g_prev) / grad_norm_sq > self.config.orth_value
-			} else {
-				false
-			};
-
-			let periodic_restart = self.config.restart_period > 0
-				&& iterations_since_restart >= self.config.restart_period;
-
-			if iter == 0 || powell_restart || periodic_restart {
-				// Restart: direction = −z (or −g when unpreconditioned)
-				if use_pre {
-					manifold.copy_tangent(&mut direction, &cg_z);
-				} else {
-					manifold.copy_tangent(&mut direction, &gradient);
+				// Powell's restart test |⟨g, τ(g_prev)⟩| / ‖g‖² > ν.
+				if powell_restarts {
+					let overlap =
+						manifold.inner_product(&point, &gradient, &prev_gradient, &mut man_ws);
+					restart |=
+						Float::abs(overlap) / (grad_norm * grad_norm) > self.config.orth_value;
 				}
-				manifold.scale_tangent(-T::one(), &mut direction);
-				restarted = true;
-			} else {
-				// Transport is already done above.
-
-				// 1. scratch = y_k = g_k − τ(g_{k-1})
+			}
+			manifold.copy_tangent(&mut direction, z_ref);
+			manifold.scale_tangent(-T::one(), &mut direction);
+			if !restart {
+				// scratch = y = g − τ(g_prev)
 				manifold.copy_tangent(&mut scratch, &gradient);
 				manifold.axpy_tangent(-T::one(), &prev_gradient, &mut scratch);
-
-				// 2. Compute β
-				//
-				// Preconditioned variants replace g with z in numerator
-				// inner products and use ⟨g_prev, z_prev⟩ as denominator
-				// where applicable.
-				let mut beta = match self.config.method {
-					ConjugateGradientMethod::FletcherReeves => {
-						g_dot_z / prev_g_dot_z.max(T::epsilon())
-					}
-					ConjugateGradientMethod::PolakRibiere => {
-						let num = if use_pre {
-							manifold.inner_product(&current_point, &cg_z, &scratch, &mut man_ws)
-						} else {
-							manifold.inner_product(&current_point, &gradient, &scratch, &mut man_ws)
-						};
-						let b = num / prev_g_dot_z.max(T::epsilon());
-						if self.config.use_pr_plus {
-							T::zero().max(b)
-						} else {
-							b
-						}
-					}
-					ConjugateGradientMethod::HestenesStiefel => {
-						let num = if use_pre {
-							manifold.inner_product(&current_point, &cg_z, &scratch, &mut man_ws)
-						} else {
-							manifold.inner_product(&current_point, &gradient, &scratch, &mut man_ws)
-						};
-						let den = manifold.inner_product(
-							&current_point,
-							&prev_direction,
-							&scratch,
-							&mut man_ws,
-						);
-						if den.abs() > T::epsilon() {
-							T::zero().max(num / den)
-						} else {
-							T::zero()
-						}
-					}
-					ConjugateGradientMethod::DaiYuan => {
-						let den = manifold.inner_product(
-							&current_point,
-							&prev_direction,
-							&scratch,
-							&mut man_ws,
-						);
-						if den.abs() > T::epsilon() {
-							g_dot_z / den
-						} else {
-							T::zero()
-						}
-					}
-					ConjugateGradientMethod::HagerZhang => {
-						let diff_dot_d = manifold.inner_product(
-							&current_point,
-							&scratch,
-							&prev_direction,
-							&mut man_ws,
-						);
-						if diff_dot_d.abs() <= T::epsilon() {
-							T::zero()
-						} else {
-							let diff_norm_sq = manifold.inner_product(
-								&current_point,
-								&scratch,
-								&scratch,
-								&mut man_ws,
-							);
-							let (z_or_g_dot_d, z_or_g_dot_diff) = if use_pre {
-								(
-									manifold.inner_product(
-										&current_point,
-										&cg_z,
-										&prev_direction,
-										&mut man_ws,
-									),
-									manifold.inner_product(
-										&current_point,
-										&cg_z,
-										&scratch,
-										&mut man_ws,
-									),
-								)
-							} else {
-								(
-									manifold.inner_product(
-										&current_point,
-										&gradient,
-										&prev_direction,
-										&mut man_ws,
-									),
-									manifold.inner_product(
-										&current_point,
-										&gradient,
-										&scratch,
-										&mut man_ws,
-									),
-								)
-							};
-							let two = T::one() + T::one();
-							let num =
-								z_or_g_dot_diff - two * diff_norm_sq * z_or_g_dot_d / diff_dot_d;
-							num / diff_dot_d
-						}
-					}
-					ConjugateGradientMethod::LiuStorey => {
-						let num = if use_pre {
-							manifold.inner_product(&current_point, &cg_z, &scratch, &mut man_ws)
-						} else {
-							manifold.inner_product(&current_point, &gradient, &scratch, &mut man_ws)
-						};
-						let den = -manifold.inner_product(
-							&current_point,
-							&prev_gradient,
-							&prev_direction,
-							&mut man_ws,
-						);
-						if den.abs() > T::epsilon() {
-							T::zero().max(num / den)
-						} else {
-							T::zero()
-						}
-					}
-				};
-
-				// Apply constraints
-				if let Some(min_b) = self.config.min_beta {
-					beta = beta.max(min_b);
-				}
-				if let Some(max_b) = self.config.max_beta {
-					beta = beta.min(max_b);
-				}
-
-				// 3. d_k = β · τ(d_{k-1}) − z  (or − g when unpreconditioned)
-				manifold.copy_tangent(&mut direction, &prev_direction);
-				manifold.scale_tangent(beta, &mut direction);
-				if use_pre {
-					manifold.axpy_tangent(-T::one(), &cg_z, &mut direction);
-				} else {
-					manifold.axpy_tangent(-T::one(), &gradient, &mut direction);
-				}
+				let beta = self.beta(
+					manifold,
+					&point,
+					z_ref,
+					&scratch,
+					&prev_direction,
+					&prev_gradient,
+					g_dot_z,
+					prev_g_dot_z,
+					&mut man_ws,
+				);
+				manifold.axpy_tangent(beta, &prev_direction, &mut direction);
 			}
-
-			// Ensure descent direction (⟨g, d⟩ < 0)
-			let mut dir_deriv =
-				manifold.inner_product(&current_point, &gradient, &direction, &mut man_ws);
-			if dir_deriv >= T::zero() {
-				// Fallback to preconditioned steepest descent: d = −z
-				if use_pre {
-					manifold.copy_tangent(&mut direction, &cg_z);
-				} else {
-					manifold.copy_tangent(&mut direction, &gradient);
-				}
+			let mut slope = manifold.inner_product(&point, &gradient, &direction, &mut man_ws);
+			if slope >= T::zero() {
+				// Not a descent direction: restart along −z.
+				manifold.copy_tangent(&mut direction, z_ref);
 				manifold.scale_tangent(-T::one(), &mut direction);
-				dir_deriv = -g_dot_z;
-				restarted = true;
+				slope = -g_dot_z;
+				restart = true;
 			}
+			since_restart = if restart { 0 } else { since_restart + 1 };
 
-			if restarted {
-				iterations_since_restart = 0;
-			}
-
-			// ══════════════════════════════════════════════════════════════
-			// B. Adaptive Line Search
-			// ══════════════════════════════════════════════════════════════
-			let dir_norm = manifold.norm(&current_point, &direction, &mut man_ws);
-
-			let mut alpha = match ls_prev_alpha {
-				Some(prev) => prev,
-				None => {
-					if dir_norm > T::epsilon() {
-						self.config.initial_step_size / dir_norm
-					} else {
-						self.config.initial_step_size
-					}
-				}
-			};
-
-			manifold.copy_tangent(&mut scratch, &direction);
-			manifold.scale_tangent(alpha, &mut scratch);
-
-			let mut ls_success = false;
-			let mut ls_evals: usize = 0;
-
-			while ls_evals < self.config.ls_max_iterations {
-				manifold.retract(&current_point, &scratch, &mut candidate_point, &mut man_ws);
-				let candidate_cost = problem.cost(&candidate_point, &mut prob_ws, &mut man_ws);
-				fn_evals += 1;
-				ls_evals += 1;
-
-				if candidate_cost
-					<= current_cost + self.config.sufficient_decrease * alpha * dir_deriv
-				{
-					current_cost = candidate_cost;
-					ls_success = true;
-					break;
-				}
-
-				manifold.scale_tangent(self.config.contraction_factor, &mut scratch);
-				alpha *= self.config.contraction_factor;
-			}
-
-			if !ls_success {
-				let last_cost = problem.cost(&candidate_point, &mut prob_ws, &mut man_ws);
-				if last_cost < current_cost {
-					current_cost = last_cost;
-				} else {
-					termination = TerminationReason::LineSearchFailed;
-					break;
-				}
-			}
-
-			// ── Adapt step size for next iteration ──────────────────────
-			ls_prev_alpha = Some(if ls_evals == 2 { alpha } else { alpha + alpha });
-
-			// -- C. State Update --
-			std::mem::swap(&mut previous_point, &mut current_point);
-			std::mem::swap(&mut current_point, &mut candidate_point);
-
-			std::mem::swap(&mut prev_gradient, &mut gradient);
-			std::mem::swap(&mut prev_direction, &mut direction);
-			prev_g_dot_z = g_dot_z;
-
-			let _new_cost = problem.cost_and_gradient(
+			// ── Line search ─────────────────────────────────────────────
+			let initial = previous_alpha.unwrap_or_else(|| {
+				let dir_norm = manifold.norm(&point, &direction, &mut man_ws);
+				self.config.initial_step_size / dir_norm
+			});
+			let outcome = line_search.search(
 				manifold,
-				&current_point,
-				&mut gradient,
+				problem,
+				&point,
+				cost,
+				slope,
+				&direction,
+				initial,
+				&mut step,
+				&mut trial,
 				&mut prob_ws,
 				&mut man_ws,
 			);
-			grad_evals += 1;
+			status.function_evaluations += outcome.evaluations;
+			if !outcome.accepted {
+				termination = Some(TerminationReason::LineSearchFailed);
+				break;
+			}
+			previous_alpha = Some(if outcome.evaluations == 2 {
+				outcome.alpha
+			} else {
+				outcome.alpha + outcome.alpha
+			});
+			let step_norm = manifold.norm(&point, &step, &mut man_ws);
 
-			grad_norm = manifold.norm(&current_point, &gradient, &mut man_ws);
-
-			// Update preconditioner with new curvature pair.
-			// scratch still holds the accepted step (α·direction) from the
-			// line search. prev_gradient = g_old after the swap above.
+			// ── Move ────────────────────────────────────────────────────
+			std::mem::swap(&mut previous_point, &mut point);
+			std::mem::swap(&mut point, &mut trial);
+			std::mem::swap(&mut prev_gradient, &mut gradient);
+			std::mem::swap(&mut prev_direction, &mut direction);
+			prev_g_dot_z = g_dot_z;
+			problem.riemannian_gradient(manifold, &point, &mut gradient, &mut prob_ws, &mut man_ws);
+			gradient_evaluations += 1;
+			grad_norm = manifold.norm(&point, &gradient, &mut man_ws);
 			if use_pre {
 				preconditioner.update(
 					manifold,
-					&previous_point, // x_old
-					&current_point,  // x_new
-					&scratch,        // step = α·d ∈ T_{x_old}
-					&prev_gradient,  // g_old (after swap)
-					&gradient,       // g_new
+					&previous_point,
+					&point,
+					&step,
+					&prev_gradient,
+					&gradient,
 					&mut pre_ws,
 					&mut man_ws,
 				);
 			}
 
-			iter += 1;
-			iterations_since_restart += 1;
-
-			// -- D. Stopping Criteria Check --
-			if grad_norm <= grad_tol {
-				termination = TerminationReason::Converged;
-			} else if let Some(val_tol) = stopping_criterion.function_tolerance {
-				if <T as Float>::abs(current_cost - _new_cost) < val_tol {
-					termination = TerminationReason::Converged;
-				}
-			} else if let Some(target) = stopping_criterion.target_value {
-				if current_cost <= target {
-					termination = TerminationReason::TargetReached;
-				}
-			} else if let Some(max_time) = stopping_criterion.max_time {
-				if start_time.elapsed() >= max_time {
-					termination = TerminationReason::MaxTime;
-				}
-			} else if let Some(max_fn) = stopping_criterion.max_function_evaluations {
-				if fn_evals >= max_fn {
-					termination = TerminationReason::MaxFunctionEvaluations;
-				}
-			}
+			status.previous_cost = Some(cost);
+			cost = outcome.cost;
+			status.iteration += 1;
+			status.cost = cost;
+			status.gradient_norm = grad_norm;
+			status.step_norm = Some(step_norm);
+			status.elapsed = start_time.elapsed();
+			termination = stopping_criterion.check(&status);
 		}
 
 		SolverResult::new(
-			current_point,
-			current_cost,
-			iter,
+			point,
+			cost,
+			status.iteration,
 			start_time.elapsed(),
-			termination,
+			termination.unwrap_or(TerminationReason::MaxIterations),
 		)
-		.with_function_evaluations(fn_evals)
-		.with_gradient_evaluations(grad_evals)
+		.with_function_evaluations(status.function_evaluations)
+		.with_gradient_evaluations(gradient_evaluations)
 		.with_gradient_norm(grad_norm)
 	}
 }

@@ -30,7 +30,6 @@
 //! ```
 //! where β ∈ [0,1) is the momentum coefficient, and Γ is the parallel transport.
 
-use num_traits::Float;
 use std::fmt::Debug;
 use std::time::Instant;
 
@@ -38,7 +37,7 @@ use crate::{
 	manifold::Manifold,
 	preconditioner::Preconditioner,
 	problem::Problem,
-	solver::{Solver, SolverResult, StoppingCriterion, TerminationReason},
+	solver::{IterationStatus, Solver, SolverResult, StoppingCriterion, TerminationReason},
 	types::Scalar,
 };
 
@@ -58,27 +57,21 @@ pub enum StepSizeSchedule<T: Scalar> {
 }
 
 impl<T: Scalar> StepSizeSchedule<T> {
+	/// α_k at iteration k.
 	#[inline]
 	pub fn get_step_size(&self, iteration: usize) -> T {
-		match self {
-			Self::Constant(c) => *c,
+		let k = <T as crate::linalg::RealScalar>::from_usize(iteration);
+		match *self {
+			Self::Constant(c) => c,
 			Self::ExponentialDecay {
 				initial,
 				decay_rate,
-			} => {
-				let dr = (*decay_rate).to_f64();
-				*initial * <T as Scalar>::from_f64(dr.powi(iteration as i32))
-			}
+			} => initial * decay_rate.powf(k),
 			Self::PolynomialDecay {
 				initial,
 				decay_rate,
 				power,
-			} => {
-				let base =
-					(T::one() + *decay_rate * <T as Scalar>::from_f64(iteration as f64)).to_f64();
-				let exp = (*power).to_f64();
-				*initial / <T as Scalar>::from_f64(base.powf(exp))
-			}
+			} => initial / (T::one() + decay_rate * k).powf(power),
 		}
 	}
 }
@@ -176,12 +169,15 @@ impl<T: Scalar> Solver<T> for SGD<T> {
 		}
 	}
 
+	/// Iterates x_{k+1} = R_{x_k}(−α_k d_k) with d_k = P⁻¹g_k, or with the
+	/// momentum combinations of [`MomentumMethod`]; the momentum is moved
+	/// between tangent spaces by the vector transport.
 	fn solve<M, P, Pre>(
 		&mut self,
 		problem: &P,
 		manifold: &M,
 		initial_point: &M::Point,
-		_: &mut Pre,
+		preconditioner: &mut Pre,
 		stopping_criterion: &StoppingCriterion<T>,
 	) -> SolverResult<T, M::Point>
 	where
@@ -190,188 +186,130 @@ impl<T: Scalar> Solver<T> for SGD<T> {
 		Pre: Preconditioner<T, M>,
 	{
 		let start_time = Instant::now();
+		let use_pre = !preconditioner.is_identity();
 
-		// ════════════════════════════════════════════════════════════════════
-		// 1. Memory Allocation (Cold Path)
-		// ════════════════════════════════════════════════════════════════════
-		let mut current_point = initial_point.clone();
+		// ── Allocation ──────────────────────────────────────────────────
+		let mut point = initial_point.clone();
 		let mut previous_point = manifold.allocate_point();
-		// No candidate_point — we retract directly into current_point
-		// after swapping it into previous_point.
-
 		let mut gradient = manifold.allocate_tangent();
+		let mut previous_gradient = manifold.allocate_tangent();
+		let mut search = manifold.allocate_tangent();
 		let mut momentum = manifold.allocate_tangent();
 		let mut direction = manifold.allocate_tangent();
-		// No scratch0 — `direction` doubles as the transport scratch
-		// buffer (it is written before being read in every branch).
+		let mut prob_ws = problem.create_workspace(manifold, &point);
+		let mut man_ws = manifold.create_workspace(&point);
+		let mut pre_ws = preconditioner.create_workspace(manifold, &point);
 
-		let mut prob_ws = problem.create_workspace(manifold, &current_point);
-		let mut man_ws = manifold.create_workspace(&current_point);
-
-		// ════════════════════════════════════════════════════════════════════
-		// 2. Initialization
-		// ════════════════════════════════════════════════════════════════════
-		let mut current_cost = problem.cost_and_gradient(
-			manifold,
-			&current_point,
-			&mut gradient,
-			&mut prob_ws,
-			&mut man_ws,
-		);
-		let mut grad_norm = manifold.norm(&current_point, &gradient, &mut man_ws);
-
-		let mut iteration = 0;
-		let mut fn_evals = 1;
-		let mut grad_evals = 1;
-		let mut termination = TerminationReason::MaxIterations;
-
-		let grad_tol = stopping_criterion
-			.gradient_tolerance
-			.unwrap_or(T::DEFAULT_GRADIENT_TOLERANCE);
-		let max_iter = stopping_criterion.max_iterations.unwrap_or(usize::MAX);
-
-		if grad_norm <= grad_tol {
-			termination = TerminationReason::Converged;
-		}
-
-		// Zero-initialize momentum
+		// ── Initial state ───────────────────────────────────────────────
+		let mut cost =
+			problem.cost_and_gradient(manifold, &point, &mut gradient, &mut prob_ws, &mut man_ws);
+		let mut grad_norm = manifold.norm(&point, &gradient, &mut man_ws);
+		let mut status = IterationStatus {
+			iteration: 0,
+			function_evaluations: 1,
+			cost,
+			previous_cost: None,
+			gradient_norm: grad_norm,
+			step_norm: None,
+			elapsed: start_time.elapsed(),
+		};
+		let mut termination = stopping_criterion.check(&status);
 		manifold.scale_tangent(T::zero(), &mut momentum);
 
-		// ════════════════════════════════════════════════════════════════════
-		// 3. Optimization Loop (Hot Path — Zero Allocation)
-		// ════════════════════════════════════════════════════════════════════
-		while termination == TerminationReason::MaxIterations && iteration < max_iter {
-			// -- A. Gradient Clipping --
+		while termination.is_none() {
+			// ── Search direction P⁻¹g, clipped ──────────────────────────
+			if use_pre {
+				preconditioner.apply(
+					manifold,
+					&point,
+					&gradient,
+					&mut search,
+					&mut pre_ws,
+					&mut man_ws,
+				);
+			} else {
+				manifold.copy_tangent(&mut search, &gradient);
+			}
 			if let Some(threshold) = self.config.gradient_clip {
-				if grad_norm > threshold {
-					let scale = threshold / grad_norm;
-					manifold.scale_tangent(scale, &mut gradient);
+				let norm = manifold.norm(&point, &search, &mut man_ws);
+				if norm > threshold {
+					manifold.scale_tangent(threshold / norm, &mut search);
 				}
 			}
 
-			// -- B. Compute Search Direction (with Momentum) --
+			// ── Momentum: v_k = β τ(v_{k−1}) + d_k ──────────────────────
 			match self.config.momentum {
-				MomentumMethod::None => {
-					manifold.copy_tangent(&mut direction, &gradient);
-				}
-				MomentumMethod::Classical { coefficient } => {
-					if iteration > 0 {
-						// Transport momentum to current tangent space.
-						// `direction` is used as the transport scratch buffer —
-						// it will be overwritten with the final direction below.
+				MomentumMethod::None => manifold.copy_tangent(&mut direction, &search),
+				MomentumMethod::Classical { coefficient }
+				| MomentumMethod::Nesterov { coefficient } => {
+					if status.iteration > 0 {
 						manifold.vector_transport(
 							&previous_point,
-							&current_point,
+							&point,
 							&momentum,
 							&mut direction,
 							&mut man_ws,
 						);
-						// Re-project for numerical safety
-						manifold.project_tangent(
-							&current_point,
-							&direction,
-							&mut momentum,
-							&mut man_ws,
-						);
-					} else {
-						manifold.scale_tangent(T::zero(), &mut momentum);
+						std::mem::swap(&mut momentum, &mut direction);
 					}
-
-					// v_t = β · v_{t-1} + g_t
 					manifold.scale_tangent(coefficient, &mut momentum);
-					manifold.add_tangents(&mut momentum, &gradient);
-
-					// direction = v_t
+					manifold.add_tangents(&mut momentum, &search);
 					manifold.copy_tangent(&mut direction, &momentum);
-				}
-				MomentumMethod::Nesterov { coefficient } => {
-					if iteration > 0 {
-						// Transport momentum (using direction as scratch)
-						manifold.vector_transport(
-							&previous_point,
-							&current_point,
-							&momentum,
-							&mut direction,
-							&mut man_ws,
-						);
-						manifold.project_tangent(
-							&current_point,
-							&direction,
-							&mut momentum,
-							&mut man_ws,
-						);
-					} else {
-						manifold.scale_tangent(T::zero(), &mut momentum);
+					if let MomentumMethod::Nesterov { .. } = self.config.momentum {
+						// Look-ahead d_k + β v_k.
+						manifold.scale_tangent(coefficient, &mut direction);
+						manifold.add_tangents(&mut direction, &search);
 					}
-
-					// v_t = β · v_{t-1} + g_t
-					manifold.scale_tangent(coefficient, &mut momentum);
-					manifold.add_tangents(&mut momentum, &gradient);
-
-					// d_t = g_t + β · v_t   (Nesterov lookahead)
-					manifold.copy_tangent(&mut direction, &gradient);
-					manifold.axpy_tangent(coefficient, &momentum, &mut direction);
 				}
-			};
+			}
 
-			// -- C. Retract (Update Position) --
-			let step_size = self.config.step_size.get_step_size(iteration);
+			// ── Step ────────────────────────────────────────────────────
+			let step_size = self.config.step_size.get_step_size(status.iteration);
 			manifold.scale_tangent(-step_size, &mut direction);
-
-			// Swap current → previous (O(1)), then retract directly
-			// into current_point.  Eliminates candidate_point.
-			std::mem::swap(&mut previous_point, &mut current_point);
-			manifold.retract(&previous_point, &direction, &mut current_point, &mut man_ws);
-
-			// -- D. Evaluate New State --
-			let prev_cost = current_cost;
-			current_cost = problem.cost_and_gradient(
+			let step_norm = manifold.norm(&point, &direction, &mut man_ws);
+			std::mem::swap(&mut previous_point, &mut point);
+			manifold.retract(&previous_point, &direction, &mut point, &mut man_ws);
+			std::mem::swap(&mut previous_gradient, &mut gradient);
+			status.previous_cost = Some(cost);
+			cost = problem.cost_and_gradient(
 				manifold,
-				&current_point,
+				&point,
 				&mut gradient,
 				&mut prob_ws,
 				&mut man_ws,
 			);
-			fn_evals += 1;
-			grad_evals += 1;
-
-			grad_norm = manifold.norm(&current_point, &gradient, &mut man_ws);
-			iteration += 1;
-
-			// -- E. Stopping Criteria Check --
-			if grad_norm <= grad_tol {
-				termination = TerminationReason::Converged;
-			} else if let Some(val_tol) = stopping_criterion.function_tolerance {
-				if <T as Float>::abs(current_cost - prev_cost) < val_tol {
-					termination = TerminationReason::Converged;
-				}
-			} else if let Some(target) = stopping_criterion.target_value {
-				if current_cost <= target {
-					termination = TerminationReason::TargetReached;
-				}
-			} else if let Some(max_time) = stopping_criterion.max_time {
-				if start_time.elapsed() >= max_time {
-					termination = TerminationReason::MaxTime;
-				}
-			} else if let Some(max_fn) = stopping_criterion.max_function_evaluations {
-				if fn_evals >= max_fn {
-					termination = TerminationReason::MaxFunctionEvaluations;
-				}
+			grad_norm = manifold.norm(&point, &gradient, &mut man_ws);
+			if use_pre {
+				preconditioner.update(
+					manifold,
+					&previous_point,
+					&point,
+					&direction,
+					&previous_gradient,
+					&gradient,
+					&mut pre_ws,
+					&mut man_ws,
+				);
 			}
+
+			status.iteration += 1;
+			status.function_evaluations += 1;
+			status.cost = cost;
+			status.gradient_norm = grad_norm;
+			status.step_norm = Some(step_norm);
+			status.elapsed = start_time.elapsed();
+			termination = stopping_criterion.check(&status);
 		}
 
-		// ════════════════════════════════════════════════════════════════════
-		// 4. Return Results
-		// ════════════════════════════════════════════════════════════════════
 		SolverResult::new(
-			current_point,
-			current_cost,
-			iteration,
+			point,
+			cost,
+			status.iteration,
 			start_time.elapsed(),
-			termination,
+			termination.unwrap_or(TerminationReason::MaxIterations),
 		)
-		.with_function_evaluations(fn_evals)
-		.with_gradient_evaluations(grad_evals)
+		.with_function_evaluations(status.function_evaluations)
+		.with_gradient_evaluations(status.function_evaluations)
 		.with_gradient_norm(grad_norm)
 	}
 }
