@@ -16,6 +16,7 @@ use riemannopt_core::linalg::{
 	FaerBackend, LinAlgBackend, MatrixOps, MatrixView, VectorOps, VectorView,
 };
 use riemannopt_core::manifold::{Euclidean, Grassmann, Manifold, Sphere, Stiefel};
+use riemannopt_core::preconditioner::IdentityPreconditioner;
 use riemannopt_core::problem::Problem;
 use riemannopt_core::solver::{
 	LBFGSConfig, SGDConfig, Solver, StoppingCriterion, LBFGS, SGD,
@@ -911,6 +912,7 @@ fn solver_sgd_sphere_rayleigh() {
 		&ad_problem,
 		&sphere,
 		&point,
+		&mut IdentityPreconditioner,
 		&StoppingCriterion::new()
 			.with_max_iterations(5000)
 			.with_gradient_tolerance(1e-2),
@@ -958,6 +960,7 @@ fn solver_lbfgs_euclidean_rosenbrock() {
 		&ad_problem,
 		&euclidean,
 		&point,
+		&mut IdentityPreconditioner,
 		&StoppingCriterion::new()
 			.with_max_iterations(200)
 			.with_gradient_tolerance(1e-6),
@@ -1012,6 +1015,7 @@ fn solver_lbfgs_ridge_regression() {
 		&ad_problem,
 		&euclidean,
 		&point,
+		&mut IdentityPreconditioner,
 		&StoppingCriterion::new()
 			.with_max_iterations(100)
 			.with_gradient_tolerance(1e-8),
