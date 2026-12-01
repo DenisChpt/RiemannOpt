@@ -7,15 +7,21 @@
 //! entries scaled by √2. The scaling makes `svec` an isometry,
 //! ⟨svec(A), svec(B)⟩ = ⟨A, B⟩_F, so Euclidean gradients written in `svec`
 //! coordinates are the `svec` of the matrix gradients.
+//!
+//! The cone carries the flat Frobenius metric. Its interior (the positive
+//! definite matrices) is an open subset of Sym(n), so every symmetric
+//! matrix is tangent there and the Riemannian gradient and Hessian are the
+//! Euclidean ones. The retraction is the metric projection of X + V onto the
+//! closed cone (eigenvalues clipped at 0, or at ε in strict mode), which
+//! keeps iterates feasible when a step reaches the boundary.
 
 use num_traits::Float;
-use rand_distr::{Distribution, StandardNormal};
 use std::fmt::{self, Debug};
 use std::marker::PhantomData;
 
 use crate::{
 	linalg::{DecompositionOps, LinAlgBackend, MatrixOps, MatrixView, VectorOps, VectorView},
-	manifold::Manifold,
+	manifold::{Manifold, Stiefel, utils},
 	types::Scalar,
 };
 
@@ -145,18 +151,6 @@ impl<T: Scalar, B: LinAlgBackend<T>> PSDCone<T, B> {
 		svec::<T, B>(mat, vec);
 	}
 
-	#[inline]
-	fn symmetrize(mat: &mut B::Matrix, n: usize) {
-		let half = <T as Scalar>::from_f64(0.5);
-		for i in 0..n {
-			for j in i + 1..n {
-				let avg = half * (mat.get(i, j) + mat.get(j, i));
-				*mat.get_mut(i, j) = avg;
-				*mat.get_mut(j, i) = avg;
-			}
-		}
-	}
-
 	/// Clamp eigenvalues and reconstruct Q max(0,Λ) Qᵀ into `mat_out`.
 	///
 	/// Uses `mat_tmp` as scratch for Q·diag(λ).
@@ -183,7 +177,7 @@ impl<T: Scalar, B: LinAlgBackend<T>> PSDCone<T, B> {
 			eigenvectors.as_view(),
 			T::zero(),
 		);
-		Self::symmetrize(mat_out, self.n);
+		utils::symmetrize_in_place(mat_out, self.n);
 	}
 }
 
@@ -365,6 +359,9 @@ where
 		self.mat_to_vec(&ws.mat_a, result);
 	}
 
+	/// Y − X: the exact inverse of [`retract`](Self::retract) wherever
+	/// X + V stays positive semi-definite, i.e. where the metric projection
+	/// is the identity.
 	#[inline]
 	fn inverse_retract(
 		&self,
@@ -400,51 +397,36 @@ where
 		self.project_tangent(to, vector, result, ws);
 	}
 
+	/// Interior point Q diag(eᵍ) Qᵀ with Q Haar-distributed and g ~ N(0, ¼)
+	/// entry-wise (log-normal eigenvalues around 1), packed with `svec`.
 	fn random_point<R: rand::Rng + ?Sized>(&self, rng: &mut R, result: &mut Self::Point) {
-		let normal = StandardNormal;
-
-		let mut a = B::Matrix::zeros(self.n, self.n);
-		for i in 0..self.n {
-			for j in 0..self.n {
-				*a.get_mut(i, j) = <T as Scalar>::from_f64(normal.sample(rng));
-			}
-		}
-
-		let mut psd = B::Matrix::zeros(self.n, self.n);
-		psd.gemm_at(T::one(), a.as_view(), a.as_view(), T::zero());
-
-		if self.strict {
-			for i in 0..self.n {
-				*psd.get_mut(i, i) = psd.get(i, i) + <T as Scalar>::from_f64(1e-3);
-			}
-		}
-
-		self.mat_to_vec(&psd, result);
+		let mut q = B::Matrix::zeros(self.n, self.n);
+		Stiefel::<T, B>::new(self.n, self.n).random_point(rng, &mut q);
+		let mut eigenvalues = B::Vector::zeros(self.n);
+		utils::fill_normal_vector(&mut eigenvalues, rng);
+		eigenvalues.map_mut(|g| (<T as Scalar>::from_f64(0.5) * g).exp());
+		let mut scaled = B::Matrix::zeros(self.n, self.n);
+		scaled.scale_columns(&q, &eigenvalues);
+		let mut mat = B::Matrix::zeros(self.n, self.n);
+		mat.gemm_bt(T::one(), scaled.as_view(), q.as_view(), T::zero());
+		utils::symmetrize_in_place(&mut mat, self.n);
+		self.mat_to_vec(&mat, result);
 	}
 
+	/// Gaussian symmetric direction, normalised (every symmetric matrix is
+	/// tangent in the interior).
 	fn random_tangent<R: rand::Rng + ?Sized>(
 		&self,
-		point: &Self::Point,
+		_point: &Self::Point,
 		rng: &mut R,
 		result: &mut Self::TangentVector,
 	) {
-		let normal = StandardNormal;
-
-		for i in 0..self.dim {
-			*result.get_mut(i) = <T as Scalar>::from_f64(normal.sample(rng));
-		}
-
-		let mut ws = self.create_workspace(point);
-		let temp = result.clone();
-		self.project_tangent(point, &temp, result, &mut ws);
-
-		let norm = result.norm();
-		if norm > T::EPSILON {
-			result.scale_mut(T::one() / norm);
-		}
+		utils::fill_normal_vector(result, rng);
+		result.scale_mut(result.norm().recip());
 	}
 
-	#[inline]
+	/// Frobenius distance ‖X − Y‖_F = ‖svec(X) − svec(Y)‖₂, the geodesic
+	/// distance of the flat metric (the cone is convex).
 	fn distance(&self, x: &Self::Point, y: &Self::Point) -> T {
 		let mut diff = y.clone();
 		diff.sub_assign(x);
@@ -474,6 +456,16 @@ where
 	#[inline]
 	fn axpy_tangent(&self, alpha: T, x: &Self::TangentVector, y: &mut Self::TangentVector) {
 		y.axpy(alpha, x, T::one());
+	}
+
+	#[inline]
+	fn copy_point(&self, dst: &mut Self::Point, src: &Self::Point) {
+		dst.copy_from(src);
+	}
+
+	#[inline]
+	fn copy_tangent(&self, dst: &mut Self::TangentVector, src: &Self::TangentVector) {
+		dst.copy_from(src);
 	}
 
 	#[inline]

@@ -408,6 +408,16 @@ where
 		y.axpy(alpha, x, T::one());
 	}
 
+	#[inline]
+	fn copy_point(&self, dst: &mut Self::Point, src: &Self::Point) {
+		dst.copy_from(src);
+	}
+
+	#[inline]
+	fn copy_tangent(&self, dst: &mut Self::TangentVector, src: &Self::TangentVector) {
+		dst.copy_from(src);
+	}
+
 	fn allocate_point(&self) -> Self::Point {
 		B::Vector::zeros(self.n)
 	}

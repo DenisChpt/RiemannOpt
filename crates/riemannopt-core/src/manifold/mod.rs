@@ -412,18 +412,12 @@ pub trait Manifold<T: Scalar>: Debug + Send + Sync {
 	// Copy operations (for solvers that swap buffers)
 	// ════════════════════════════════════════════════════════════════════════
 
-	/// Copies `src` into `dst` in-place (overwrites dst contents).
+	/// Copies `src` into `dst` without allocating.
 	///
-	/// Default uses `Clone::clone_from`. Override for zero-alloc backends
-	/// where the underlying storage supports in-place memcpy.
-	#[inline]
-	fn copy_point(&self, dst: &mut Self::Point, src: &Self::Point) {
-		dst.clone_from(src);
-	}
+	/// No default is provided: `Clone::clone_from` would allocate for the
+	/// backend types, which do not specialise it.
+	fn copy_point(&self, dst: &mut Self::Point, src: &Self::Point);
 
-	/// Copies `src` into `dst` in-place (overwrites dst contents).
-	#[inline]
-	fn copy_tangent(&self, dst: &mut Self::TangentVector, src: &Self::TangentVector) {
-		dst.clone_from(src);
-	}
+	/// Copies `src` into `dst` without allocating.
+	fn copy_tangent(&self, dst: &mut Self::TangentVector, src: &Self::TangentVector);
 }

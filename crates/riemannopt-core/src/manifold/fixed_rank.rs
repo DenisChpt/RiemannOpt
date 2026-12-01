@@ -382,6 +382,18 @@ where
 		y.v_perp_n.mat_axpy(alpha, &x.v_perp_n, T::one());
 	}
 
+	fn copy_point(&self, dst: &mut Self::Point, src: &Self::Point) {
+		dst.u.copy_from(&src.u);
+		dst.s.copy_from(&src.s);
+		dst.v.copy_from(&src.v);
+	}
+
+	fn copy_tangent(&self, dst: &mut Self::TangentVector, src: &Self::TangentVector) {
+		dst.u_perp_m.copy_from(&src.u_perp_m);
+		dst.s_dot.copy_from(&src.s_dot);
+		dst.v_perp_n.copy_from(&src.v_perp_n);
+	}
+
 	fn allocate_point(&self) -> Self::Point {
 		FixedRankPoint {
 			u: B::Matrix::zeros(self.m, self.k),

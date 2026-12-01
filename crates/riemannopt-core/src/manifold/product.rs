@@ -42,7 +42,6 @@ where
 	M1: Manifold<T>,
 	M2: Manifold<T>,
 {
-	// The ultimate zero-cost abstraction: just use tuples!
 	type Point = (M1::Point, M2::Point);
 	type TangentVector = (M1::TangentVector, M2::TangentVector);
 	type Workspace = (M1::Workspace, M2::Workspace);
@@ -57,7 +56,7 @@ where
 
 	#[inline]
 	fn name(&self) -> &str {
-		"Product" // For dynamic display, one might format both names, but static &str is fine here
+		"Product"
 	}
 
 	#[inline]
@@ -243,8 +242,14 @@ where
 	) {
 		self.manifold1.random_tangent(&point.0, rng, &mut result.0);
 		self.manifold2.random_tangent(&point.1, rng, &mut result.1);
+		// Each component has unit norm; normalise the pair.
+		let mut ws = self.create_workspace(point);
+		let norm = self.norm(point, result, &mut ws);
+		self.scale_tangent(norm.recip(), result);
 	}
 
+	/// Product distance (d₁² + d₂²)^{½}, exact when both component
+	/// distances are geodesic.
 	#[inline]
 	fn distance(&self, x: &Self::Point, y: &Self::Point) -> T {
 		let d1 = self.manifold1.distance(&x.0, &y.0);
@@ -282,6 +287,18 @@ where
 	fn axpy_tangent(&self, alpha: T, x: &Self::TangentVector, y: &mut Self::TangentVector) {
 		self.manifold1.axpy_tangent(alpha, &x.0, &mut y.0);
 		self.manifold2.axpy_tangent(alpha, &x.1, &mut y.1);
+	}
+
+	#[inline]
+	fn copy_point(&self, dst: &mut Self::Point, src: &Self::Point) {
+		self.manifold1.copy_point(&mut dst.0, &src.0);
+		self.manifold2.copy_point(&mut dst.1, &src.1);
+	}
+
+	#[inline]
+	fn copy_tangent(&self, dst: &mut Self::TangentVector, src: &Self::TangentVector) {
+		self.manifold1.copy_tangent(&mut dst.0, &src.0);
+		self.manifold2.copy_tangent(&mut dst.1, &src.1);
 	}
 
 	#[inline]

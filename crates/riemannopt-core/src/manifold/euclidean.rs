@@ -268,6 +268,16 @@ where
 	}
 
 	#[inline]
+	fn copy_point(&self, dst: &mut Self::Point, src: &Self::Point) {
+		dst.copy_from(src);
+	}
+
+	#[inline]
+	fn copy_tangent(&self, dst: &mut Self::TangentVector, src: &Self::TangentVector) {
+		dst.copy_from(src);
+	}
+
+	#[inline]
 	fn allocate_point(&self) -> Self::Point {
 		VectorOps::zeros(self.n)
 	}
