@@ -330,6 +330,9 @@ pub trait MatrixOps<T: RealScalar>: MatrixView<T> + Send + Sync {
 	/// Set a block of rows [start..start+count) from another matrix.
 	fn set_rows(&mut self, start: usize, src: &Self);
 
+	/// Slice over column `j`.
+	fn column_as_slice(&self, j: usize) -> &[T];
+
 	/// Mutable slice over column `j`.
 	///
 	/// Columns are contiguous in every supported backend; the matrix as a

@@ -437,6 +437,12 @@ where
 		view.copy_from(src);
 	}
 
+	fn column_as_slice(&self, j: usize) -> &[T] {
+		let nrows = nalgebra::Matrix::nrows(self);
+		let start = j * nrows;
+		&nalgebra::Matrix::as_slice(self)[start..start + nrows]
+	}
+
 	fn column_as_mut_slice(&mut self, j: usize) -> &mut [T] {
 		let nrows = nalgebra::Matrix::nrows(self);
 		let start = j * nrows;

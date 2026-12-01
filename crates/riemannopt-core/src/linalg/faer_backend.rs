@@ -537,6 +537,11 @@ macro_rules! impl_faer_matrix_ops {
 			}
 
 			#[inline]
+			fn column_as_slice(&self, j: usize) -> &[$t] {
+				self.col_as_slice(j)
+			}
+
+			#[inline]
 			fn column_as_mut_slice(&mut self, j: usize) -> &mut [$t] {
 				self.col_as_slice_mut(j)
 			}

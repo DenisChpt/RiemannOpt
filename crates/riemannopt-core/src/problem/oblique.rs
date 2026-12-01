@@ -2,9 +2,10 @@
 //!
 //! # Problems
 //!
-//! - [`DictionaryLearning`] — Sparse dictionary learning
-//! - [`ObliqueICA`] — Non-orthogonal Independent Component Analysis
-//! - [`PhaseRetrieval`] — Signal recovery from magnitude measurements
+//! - [`DictionaryLearning`]: dictionary update with fixed codes.
+//! - [`ObliqueICA`]: independent component analysis with unit-norm,
+//!   non-orthogonal demixing vectors.
+//! - [`PhaseRetrieval`]: signal recovery from intensity measurements.
 
 use std::marker::PhantomData;
 
@@ -19,6 +20,14 @@ use crate::{
 //  Dictionary Learning
 // ════════════════════════════════════════════════════════════════════════════
 
+/// Dictionary update step of dictionary learning, for fixed codes S:
+///
+/// ```text
+/// min_{D ∈ OB(n, p)}  ½‖Y − DS‖²_F − ½‖Y‖²_F = ½ tr(D SSᵀ Dᵀ) − ⟨D, YSᵀ⟩,
+/// ```
+///
+/// with unit-norm atoms (the columns of D). The constant −½‖Y‖²_F is
+/// dropped; sparsity is imposed by the code update, not here.
 #[derive(Debug, Clone)]
 pub struct DictionaryLearning<T: Scalar, B: LinAlgBackend<T>> {
 	yst: B::Matrix,
@@ -27,6 +36,7 @@ pub struct DictionaryLearning<T: Scalar, B: LinAlgBackend<T>> {
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> DictionaryLearning<T, B> {
+	/// Creates the problem for data Y (n×m) and codes S (p×m).
 	pub fn new(y: &B::Matrix, codes: &B::Matrix) -> Self {
 		let n = y.nrows();
 		let p = codes.nrows();
@@ -143,6 +153,13 @@ where
 //  Oblique ICA
 // ════════════════════════════════════════════════════════════════════════════
 
+/// ICA with unit-norm, not necessarily orthogonal, demixing vectors:
+///
+/// ```text
+/// min_{W ∈ OB(n, p)}  −(1/m) Σ_k Σ_j G(w_kᵀ x_j)
+/// ```
+///
+/// for whitened data X = [x_1 … x_m] and a contrast G.
 #[derive(Debug, Clone)]
 pub struct ObliqueICA<T: Scalar, B: LinAlgBackend<T>> {
 	pub data: B::Matrix,
@@ -271,6 +288,15 @@ where
 //  Phase Retrieval
 // ════════════════════════════════════════════════════════════════════════════
 
+/// Phase retrieval from intensities bᵢ = (aᵢᵀz)², with the signal norm
+/// fixed to one:
+///
+/// ```text
+/// min_{X ∈ OB(n, p)}  (1/4m) Σ_j Σ_i ((aᵢᵀx_j)² − bᵢ)²,
+/// ```
+///
+/// each of the p columns being an independent estimate (p = 1 is the
+/// usual formulation on the sphere).
 #[derive(Debug, Clone)]
 pub struct PhaseRetrieval<T: Scalar, B: LinAlgBackend<T>> {
 	pub measurements: B::Matrix,
@@ -280,6 +306,8 @@ pub struct PhaseRetrieval<T: Scalar, B: LinAlgBackend<T>> {
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> PhaseRetrieval<T, B> {
+	/// Creates the problem for measurement vectors aᵢ (the rows of
+	/// `measurements`, m×n) and intensities b (length m).
 	pub fn new(measurements: B::Matrix, intensities: B::Vector) -> Self {
 		let m = measurements.nrows();
 		debug_assert_eq!(VectorView::len(&intensities), m);
