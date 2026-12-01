@@ -107,3 +107,68 @@ pub(crate) fn solve_leading_block<T: Scalar, M: MatrixOps<T>, V: VectorOps<T>>(
 	}
 	true
 }
+
+/// Inverts the leading k×k block of `a` into the leading block of `inv` by
+/// Gauss–Jordan elimination with partial pivoting, using `lu` as scratch.
+///
+/// Returns `false` if the block is singular to working precision.
+pub(crate) fn invert_leading_block<T: Scalar, M: MatrixOps<T>>(
+	a: &M,
+	k: usize,
+	lu: &mut M,
+	inv: &mut M,
+) -> bool {
+	let mut scale = T::zero();
+	for j in 0..k {
+		for i in 0..k {
+			let v = a.get(i, j);
+			*lu.get_mut(i, j) = v;
+			*inv.get_mut(i, j) = if i == j { T::one() } else { T::zero() };
+			scale = scale.max(v.abs());
+		}
+	}
+	let tiny = scale * T::EPSILON * <T as crate::linalg::RealScalar>::from_usize(k.max(1));
+	for col in 0..k {
+		let mut pivot_row = col;
+		for r in col + 1..k {
+			if lu.get(r, col).abs() > lu.get(pivot_row, col).abs() {
+				pivot_row = r;
+			}
+		}
+		if lu.get(pivot_row, col).abs() <= tiny {
+			return false;
+		}
+		if pivot_row != col {
+			for j in 0..k {
+				let (top, bottom) = (lu.get(col, j), lu.get(pivot_row, j));
+				*lu.get_mut(col, j) = bottom;
+				*lu.get_mut(pivot_row, j) = top;
+				let (top, bottom) = (inv.get(col, j), inv.get(pivot_row, j));
+				*inv.get_mut(col, j) = bottom;
+				*inv.get_mut(pivot_row, j) = top;
+			}
+		}
+		let pivot_inv = lu.get(col, col).recip();
+		for j in 0..k {
+			let (l, v) = (lu.get(col, j) * pivot_inv, inv.get(col, j) * pivot_inv);
+			*lu.get_mut(col, j) = l;
+			*inv.get_mut(col, j) = v;
+		}
+		for row in 0..k {
+			if row == col {
+				continue;
+			}
+			let factor = lu.get(row, col);
+			if factor == T::zero() {
+				continue;
+			}
+			for j in 0..k {
+				let l = lu.get(row, j) - factor * lu.get(col, j);
+				*lu.get_mut(row, j) = l;
+				let v = inv.get(row, j) - factor * inv.get(col, j);
+				*inv.get_mut(row, j) = v;
+			}
+		}
+	}
+	true
+}
