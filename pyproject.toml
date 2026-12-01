@@ -27,17 +27,17 @@ members = ["crates/riemannopt-py"]
 [tool.uv.sources]
 riemannopt = { workspace = true }
 
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-markers = [
-    "slow: marks tests as slow (deselect with '-m \"not slow\"')",
-    "benchmark: benchmark tests (run with '-m benchmark')",
-]
-addopts = "-v --tb=short"
+[tool.pytest]
+minversion = "9.0"
+testpaths = ["crates/riemannopt-py/tests"]
+pythonpath = ["crates/riemannopt-py/tests"]
+addopts = ["-ra", "--import-mode=importlib"]
+strict = true
+filterwarnings = ["error"]
 
 [tool.ruff]
 line-length = 100
-src = ["crates/riemannopt-py/python"]
+src = ["crates/riemannopt-py/python", "crates/riemannopt-py/tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "PT", "NPY", "RUF"]
@@ -47,3 +47,8 @@ allowed-confusables = ["−", "×"]
 
 [tool.ruff.lint.isort]
 combine-as-imports = true
+
+[tool.mypy]
+files = ["crates/riemannopt-py/tests"]
+mypy_path = "crates/riemannopt-py/tests"
+strict = true

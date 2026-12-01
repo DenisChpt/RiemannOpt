@@ -119,13 +119,26 @@ nalgebra with the `nalgebra-backend` feature (whose decompositions allocate).
 ## Development
 
 ```sh
-cargo test --workspace --all-features
+cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features
-uv sync --all-packages   # builds the extension module into the environment
+cargo test --workspace --all-features
+
+uv run ruff format --check
+uv run ruff check
+uv run mypy                               # the Python tests, against the stubs
+uv run python -m mypy.stubtest riemannopt # the stubs, against the module
 uv run pytest
 ```
 
-Rust 1.100 or later.
+The Rust tests check the mathematics: the geometry of the manifolds, the
+derivatives of the problems and of the automatic differentiation, the
+convergence of the solvers, and the absence of allocations in their loops.
+The Python tests check the bindings at their boundary (validation, array
+conversions, dispatch to the Rust code, parameters of the solvers) against
+NumPy references. `uv run` builds the extension module into the environment,
+and rebuilds it whenever the Rust sources change.
+
+Rust 1.100 or later, Python 3.10 or later and [uv](https://docs.astral.sh/uv/).
 
 ## License
 
