@@ -145,24 +145,34 @@ where
 //  Orthogonal ICA
 // ════════════════════════════════════════════════════════════════════════════
 
-/// Contrast function for ICA.
+/// Contrast function G of FastICA-type objectives (Hyvärinen, 1999).
 #[derive(Debug, Clone, Copy)]
 pub enum ICAContrast {
+	/// G(u) = log cosh u.
 	LogCosh,
+	/// G(u) = −exp(−u²/2).
 	Exp,
+	/// G(u) = u⁴/4.
 	Kurtosis,
 }
 
 impl ICAContrast {
+	/// The contrast G(u).
 	#[inline]
 	pub fn g<T: Scalar>(self, u: T) -> T {
 		match self {
-			Self::LogCosh => u.cosh().ln(),
+			// log cosh u = |u| + log1p(e^{−2|u|}) − log 2, which does not
+			// overflow for |u| ≳ 710 unlike cosh.
+			Self::LogCosh => {
+				let a = u.abs();
+				a + (-(a + a)).exp().ln_1p() - <T as Scalar>::from_f64(std::f64::consts::LN_2)
+			}
 			Self::Exp => -(u * u * <T as Scalar>::from_f64(0.5)).exp(),
 			Self::Kurtosis => u * u * u * u * <T as Scalar>::from_f64(0.25),
 		}
 	}
 
+	/// The derivative G'(u).
 	#[inline]
 	pub fn g_prime<T: Scalar>(self, u: T) -> T {
 		match self {

@@ -43,3 +43,67 @@ pub(crate) fn symmetrize_in_place<T: Scalar, M: MatrixOps<T>>(mat: &mut M, size:
 		}
 	}
 }
+
+/// Solves A[..k, ..k] · z = rhs[..k] in place by Gaussian elimination with
+/// partial pivoting, for the leading k×k block of `a`; the solution
+/// overwrites `rhs[..k]`. `lu` must have at least k rows and columns and
+/// is used as scratch.
+///
+/// Returns `false` if the block is singular to working precision.
+pub(crate) fn solve_leading_block<T: Scalar, M: MatrixOps<T>, V: VectorOps<T>>(
+	a: &M,
+	k: usize,
+	lu: &mut M,
+	rhs: &mut V,
+) -> bool {
+	for j in 0..k {
+		for i in 0..k {
+			*lu.get_mut(i, j) = a.get(i, j);
+		}
+	}
+	let scale = (0..k)
+		.flat_map(|j| (0..k).map(move |i| (i, j)))
+		.fold(T::zero(), |m, (i, j)| m.max(lu.get(i, j).abs()));
+	let tiny = scale * T::EPSILON * <T as crate::linalg::RealScalar>::from_usize(k.max(1));
+	for col in 0..k {
+		let pivot_row = (col..k)
+			.max_by(|&r, &s| {
+				lu.get(r, col)
+					.abs()
+					.partial_cmp(&lu.get(s, col).abs())
+					.unwrap_or(std::cmp::Ordering::Equal)
+			})
+			.unwrap_or(col);
+		if lu.get(pivot_row, col).abs() <= tiny {
+			return false;
+		}
+		if pivot_row != col {
+			for j in col..k {
+				let (top, bottom) = (lu.get(col, j), lu.get(pivot_row, j));
+				*lu.get_mut(col, j) = bottom;
+				*lu.get_mut(pivot_row, j) = top;
+			}
+			let (top, bottom) = (rhs.get(col), rhs.get(pivot_row));
+			*rhs.get_mut(col) = bottom;
+			*rhs.get_mut(pivot_row) = top;
+		}
+		let pivot = lu.get(col, col);
+		for row in col + 1..k {
+			let factor = lu.get(row, col) / pivot;
+			for j in col + 1..k {
+				let value = lu.get(row, j) - factor * lu.get(col, j);
+				*lu.get_mut(row, j) = value;
+			}
+			let value = rhs.get(row) - factor * rhs.get(col);
+			*rhs.get_mut(row) = value;
+		}
+	}
+	for row in (0..k).rev() {
+		let mut sum = rhs.get(row);
+		for j in row + 1..k {
+			sum -= lu.get(row, j) * rhs.get(j);
+		}
+		*rhs.get_mut(row) = sum / lu.get(row, row);
+	}
+	true
+}

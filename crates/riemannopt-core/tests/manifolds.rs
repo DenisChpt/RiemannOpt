@@ -8,7 +8,7 @@
 mod common;
 
 use common::{Ambient, B, dist, dot, norm, rng};
-use riemannopt_core::manifold::{Euclidean, Sphere};
+use riemannopt_core::manifold::{Euclidean, Sphere, Stiefel};
 
 const SEEDS: [u64; 4] = [1, 2, 3, 4];
 
@@ -372,3 +372,6 @@ macro_rules! manifold_properties {
 
 manifold_properties!(euclidean, Euclidean::<f64, B>::new(5));
 manifold_properties!(sphere, Sphere::<f64, B>::new(6));
+manifold_properties!(stiefel, Stiefel::<f64, B>::new(7, 3));
+manifold_properties!(stiefel_square, Stiefel::<f64, B>::new(4, 4));
+manifold_properties!(stiefel_vector, Stiefel::<f64, B>::new(5, 1));

@@ -194,7 +194,6 @@ fn spherical_kmeans() {
 // ── Stiefel ─────────────────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "the Stiefel Hessian conversion is missing the final tangent projection"]
 fn orthogonal_procrustes() {
 	check_problem(
 		&Stiefel::<f64, B>::new(5, 3),
@@ -215,7 +214,6 @@ fn orthogonal_ica() {
 }
 
 #[test]
-#[ignore = "the Stiefel Hessian conversion is missing the final tangent projection"]
 fn ordered_brockett() {
 	check_problem(
 		&Stiefel::<f64, B>::new(6, 3),

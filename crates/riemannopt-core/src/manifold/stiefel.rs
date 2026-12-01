@@ -1,20 +1,35 @@
-//! # Stiefel Manifold St(n,p)
+//! # Stiefel manifold St(n, p)
 //!
-//! The Stiefel manifold St(n,p) = {X ∈ ℝⁿˣᵖ : XᵀX = Iₚ} is the set of all
-//! n×p matrices with orthonormal columns.
+//! St(n, p) = {X ∈ ℝⁿˣᵖ : XᵀX = Iₚ}, the matrices with orthonormal columns,
+//! as a Riemannian submanifold of ℝⁿˣᵖ with the Frobenius inner product
+//! (the *embedded* metric).
+//!
+//! | Object | Formula |
+//! |---|---|
+//! | Dimension | np − p(p+1)/2 |
+//! | Tangent space | T_X St = {Z : XᵀZ + ZᵀX = 0} |
+//! | Projection | P_X(Z) = Z − X sym(XᵀZ) |
+//! | Retraction | R_X(Z) = qf(X + Z), Q factor with positive diag(R) |
+//! | Inverse retraction | R⁻¹_X(Y) = YR − X with R upper triangular, (XᵀY)R + Rᵀ(XᵀY)ᵀ = 2I |
+//! | Vector transport | τ_{X→Y}(Z) = P_Y(Z) |
+//! | Hessian | Hess f(X)[Z] = P_X(∇²f(X)[Z] − Z sym(Xᵀ∇f(X))) |
+//!
+//! References: Absil, Mahony & Sepulchre, *Optimization Algorithms on Matrix
+//! Manifolds* (2008), §3.3 and §5.5; Kaneko, Fiori & Tanaka, "Empirical
+//! arithmetic averaging over the compact Stiefel manifold", IEEE TSP (2013),
+//! Algorithm 1, for the inverse of the QR retraction.
 
 use num_traits::Float;
-
 use std::fmt::{self, Debug};
 use std::marker::PhantomData;
 
 use crate::{
-	linalg::{DecompositionOps, LinAlgBackend, MatrixOps, MatrixView, VectorOps},
+	linalg::{DecompositionOps, LinAlgBackend, MatrixOps, MatrixView, VectorOps, VectorView},
 	manifold::{Manifold, utils},
 	types::Scalar,
 };
 
-/// The Stiefel manifold St(n,p) = {X ∈ ℝⁿˣᵖ : XᵀX = Iₚ}.
+/// The Stiefel manifold St(n, p) = {X ∈ ℝⁿˣᵖ : XᵀX = Iₚ}.
 #[derive(Clone)]
 pub struct Stiefel<T: Scalar = f64, B: LinAlgBackend<T> = crate::linalg::DefaultBackend> {
 	n: usize,
@@ -29,7 +44,11 @@ impl<T: Scalar, B: LinAlgBackend<T>> Debug for Stiefel<T, B> {
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> Stiefel<T, B> {
-	#[inline]
+	/// Creates St(n, p).
+	///
+	/// # Panics
+	///
+	/// Panics unless 1 ≤ p ≤ n.
 	pub fn new(n: usize, p: usize) -> Self {
 		assert!(p > 0, "Stiefel manifold requires p ≥ 1");
 		assert!(n >= p, "Stiefel manifold St(n,p) requires n ≥ p");
@@ -40,72 +59,66 @@ impl<T: Scalar, B: LinAlgBackend<T>> Stiefel<T, B> {
 		}
 	}
 
-	#[inline]
-	pub fn rows(&self) -> usize {
+	/// Number of rows n.
+	pub const fn rows(&self) -> usize {
 		self.n
 	}
 
-	#[inline]
-	pub fn cols(&self) -> usize {
+	/// Number of columns p.
+	pub const fn cols(&self) -> usize {
 		self.p
 	}
-
-	/// Symmetrize a p×p matrix in-place: A ← (A + Aᵀ)/2.
-	#[inline]
-	fn symmetrize_in_place(mat: &mut B::Matrix, size: usize) {
-		let half = <T as Scalar>::from_f64(0.5);
-		for i in 0..size {
-			for j in i + 1..size {
-				let avg = half * (mat.get(i, j) + mat.get(j, i));
-				*mat.get_mut(i, j) = avg;
-				*mat.get_mut(j, i) = avg;
-			}
-		}
-	}
 }
 
-// ════════════════════════════════════════════════════════════════════════════
-//  Helpers (column-safe — no as_slice / as_mut_slice on matrices)
-// ════════════════════════════════════════════════════════════════════════════
-
-/// Fix QR sign ambiguity: flip column j of Q if R_{jj} < 0.
-#[inline]
-fn fix_qr_signs<T: Scalar + Float, B: LinAlgBackend<T>>(
-	q: &mut B::Matrix,
-	r: &B::Matrix,
-	p: usize,
-) {
-	for j in 0..p.min(r.ncols()) {
+/// Turns the Q factor of a thin QR decomposition into qf(·), the Q factor
+/// whose R has a positive diagonal, by flipping the sign of column j of Q
+/// whenever R_jj < 0. This makes the QR retraction a smooth map.
+pub(crate) fn fix_qr_signs<T: Scalar, M: MatrixOps<T>>(q: &mut M, r: &M) {
+	for j in 0..q.ncols().min(r.ncols()) {
 		if r.get(j, j) < T::zero() {
-			let col = q.column_as_mut_slice(j);
-			for val in col.iter_mut() {
-				*val = T::zero() - *val;
+			for val in q.column_as_mut_slice(j) {
+				*val = -*val;
 			}
 		}
 	}
 }
-
-// ════════════════════════════════════════════════════════════════════════════
-//  Workspace
-// ════════════════════════════════════════════════════════════════════════════
 
 /// Pre-allocated buffers for Stiefel operations.
 pub struct StiefelWorkspace<T: Scalar, B: LinAlgBackend<T>> {
-	/// p×p buffer (receives R from QR, also XᵀZ products)
+	/// p×p buffer: R factor of the QR retraction, XᵀZ products.
 	pub pp_mat: B::Matrix,
-	/// p×p secondary buffer
+	/// p×p buffer: R factor of the inverse retraction.
 	pub pp_mat2: B::Matrix,
-	/// n×p buffer (QR input — destroyed by retract)
+	/// p×p buffer: LU scratch of the inverse retraction.
+	pub pp_lu: B::Matrix,
+	/// p-vector: right-hand sides of the inverse retraction.
+	pub p_vec: B::Vector,
+	/// n×p buffer: input of the QR retraction (destroyed).
 	pub np_mat: B::Matrix,
-	/// Householder factor buffer (blocksize × p)
+	/// Householder factor buffer (block size × p).
 	pub qr_h: B::Matrix,
-	/// Aligned scratch bytes (shared across decompositions)
+	/// Scratch memory of the QR decomposition.
 	pub decomp_scratch: <B::Matrix as DecompositionOps<T>>::ScratchBuffer,
 }
 
-// ════════════════════════════════════════════════════════════════════════════
-//  Manifold impl
-// ════════════════════════════════════════════════════════════════════════════
+impl<T, B> Stiefel<T, B>
+where
+	T: Scalar + Float,
+	B: LinAlgBackend<T>,
+{
+	/// `vector ← vector − X sym(Xᵀ vector)`, in place.
+	fn project_in_place(
+		&self,
+		point: &B::Matrix,
+		vector: &mut B::Matrix,
+		ws: &mut StiefelWorkspace<T, B>,
+	) {
+		ws.pp_mat
+			.gemm_at(T::one(), point.as_view(), vector.as_view(), T::zero());
+		utils::symmetrize_in_place(&mut ws.pp_mat, self.p);
+		vector.gemm(-T::one(), point.as_view(), ws.pp_mat.as_view(), T::one());
+	}
+}
 
 impl<T, B> Manifold<T> for Stiefel<T, B>
 where
@@ -116,44 +129,41 @@ where
 	type TangentVector = B::Matrix;
 	type Workspace = StiefelWorkspace<T, B>;
 
-	#[inline]
 	fn create_workspace(&self, _proto_point: &Self::Point) -> Self::Workspace {
-		let (bs, _) = B::Matrix::qr_h_factor_shape(self.n, self.p);
-		Self::Workspace {
+		let (block, k) = B::Matrix::qr_h_factor_shape(self.n, self.p);
+		StiefelWorkspace {
 			pp_mat: B::Matrix::zeros(self.p, self.p),
 			pp_mat2: B::Matrix::zeros(self.p, self.p),
+			pp_lu: B::Matrix::zeros(self.p, self.p),
+			p_vec: B::Vector::zeros(self.p),
 			np_mat: B::Matrix::zeros(self.n, self.p),
-			qr_h: B::Matrix::zeros(bs, self.p),
+			qr_h: B::Matrix::zeros(block, k),
 			decomp_scratch: B::Matrix::create_qr_scratch(self.n, self.p),
 		}
 	}
 
-	#[inline]
 	fn name(&self) -> &str {
 		"Stiefel"
 	}
 
-	#[inline]
 	fn dimension(&self) -> usize {
 		self.n * self.p - self.p * (self.p + 1) / 2
 	}
 
+	/// ‖XᵀX − I‖_F ≤ tol. Cold path: allocates.
 	fn is_point_on_manifold(&self, point: &Self::Point, tol: T) -> bool {
 		if point.nrows() != self.n || point.ncols() != self.p {
 			return false;
 		}
 		let mut xtx = B::Matrix::zeros(self.p, self.p);
 		xtx.gemm_at(T::one(), point.as_view(), point.as_view(), T::zero());
-		let mut err_sq = T::zero();
 		for i in 0..self.p {
-			for j in 0..self.p {
-				let diff = xtx.get(i, j) - if i == j { T::one() } else { T::zero() };
-				err_sq += diff * diff;
-			}
+			*xtx.get_mut(i, i) -= T::one();
 		}
-		<T as Float>::sqrt(err_sq) <= tol
+		xtx.norm() <= tol
 	}
 
+	/// ‖XᵀZ + ZᵀX‖_F ≤ tol. Cold path: allocates.
 	fn is_vector_in_tangent_space(
 		&self,
 		point: &Self::Point,
@@ -165,29 +175,22 @@ where
 		}
 		let mut xtz = B::Matrix::zeros(self.p, self.p);
 		xtz.gemm_at(T::one(), point.as_view(), vector.as_view(), T::zero());
-		let mut skew_sq = T::zero();
-		for i in 0..self.p {
-			for j in 0..self.p {
-				let s = xtz.get(i, j) + xtz.get(j, i);
-				skew_sq += s * s;
-			}
-		}
-		<T as Float>::sqrt(skew_sq) <= tol
+		let mut sym = xtz.clone();
+		sym.add_transpose_of(T::one(), &xtz);
+		sym.norm() <= tol
 	}
 
-	/// Closest-point projection via SVD: X = UΣVᵀ → UVᵀ.
-	///
-	/// Cold path — allocates temporary SVD buffers.
+	/// Closest point in Frobenius norm: the polar factor UVᵀ of X = UΣVᵀ.
+	/// Cold path: allocates.
 	fn project_point(&self, point: &Self::Point, result: &mut Self::Point) {
-		let k = self.p;
-		let mut u = B::Matrix::zeros(self.n, k);
-		let mut s = B::Vector::zeros(k);
-		let mut vt = B::Matrix::zeros(k, k);
-
+		let mut u = B::Matrix::zeros(self.n, self.p);
+		let mut s = B::Vector::zeros(self.p);
+		let mut vt = B::Matrix::zeros(self.p, self.p);
 		point.svd(&mut u, &mut s, &mut vt);
 		result.gemm(T::one(), u.as_view(), vt.as_view(), T::zero());
 	}
 
+	/// P_X(Z) = Z − X sym(XᵀZ).
 	#[inline]
 	fn project_tangent(
 		&self,
@@ -196,12 +199,8 @@ where
 		result: &mut Self::TangentVector,
 		ws: &mut Self::Workspace,
 	) {
-		// P_X(Z) = Z − X sym(XᵀZ)
-		ws.pp_mat
-			.gemm_at(T::one(), point.as_view(), vector.as_view(), T::zero());
-		Self::symmetrize_in_place(&mut ws.pp_mat, self.p);
 		result.copy_from(vector);
-		result.gemm(-T::one(), point.as_view(), ws.pp_mat.as_view(), T::one());
+		self.project_in_place(point, result, ws);
 	}
 
 	#[inline]
@@ -218,14 +217,14 @@ where
 	#[inline]
 	fn norm(
 		&self,
-		point: &Self::Point,
+		_point: &Self::Point,
 		vector: &Self::TangentVector,
-		ws: &mut Self::Workspace,
+		_ws: &mut Self::Workspace,
 	) -> T {
-		<T as Float>::sqrt(self.inner_product(point, vector, vector, ws))
+		vector.norm()
 	}
 
-	/// QR retraction: R_X(Z) = qf(X + Z).  **Zero allocation.**
+	/// QR retraction R_X(Z) = qf(X + Z). Zero allocation.
 	#[inline]
 	fn retract(
 		&self,
@@ -238,10 +237,21 @@ where
 		ws.np_mat.add_assign(tangent);
 		ws.np_mat
 			.qr(result, &mut ws.pp_mat, &mut ws.qr_h, &mut ws.decomp_scratch);
-		fix_qr_signs::<T, B>(result, &ws.pp_mat, self.p);
+		fix_qr_signs(result, &ws.pp_mat);
 	}
 
-	#[inline]
+	/// Exact inverse of the QR retraction (Kaneko, Fiori & Tanaka, 2013).
+	///
+	/// Y = qf(X + Z) means X + Z = YR with R upper triangular. Multiplying
+	/// by Xᵀ and using XᵀZ + ZᵀX = 0 gives (XᵀY)R + Rᵀ(XᵀY)ᵀ = 2I, which is
+	/// solved column by column: column j of R solves a (j+1)×(j+1) system
+	/// with the leading block of XᵀY. Then Z = YR − X. O(np² + p⁴), zero
+	/// allocation.
+	///
+	/// # Panics
+	///
+	/// Panics in debug builds if a leading block of XᵀY is singular, i.e.
+	/// if Y is not in the image of R_X.
 	fn inverse_retract(
 		&self,
 		point: &Self::Point,
@@ -249,12 +259,34 @@ where
 		result: &mut Self::TangentVector,
 		ws: &mut Self::Workspace,
 	) {
-		result.copy_from(other);
-		result.sub_assign(point);
+		let p = self.p;
+		// A = XᵀY in pp_mat, R in pp_mat2.
 		ws.pp_mat
-			.gemm_at(T::one(), point.as_view(), result.as_view(), T::zero());
-		Self::symmetrize_in_place(&mut ws.pp_mat, self.p);
-		result.gemm(-T::one(), point.as_view(), ws.pp_mat.as_view(), T::one());
+			.gemm_at(T::one(), point.as_view(), other.as_view(), T::zero());
+		ws.pp_mat2.fill(T::zero());
+		for j in 0..p {
+			// rhs = (2I)[..=j, j] with its last entry halved, minus
+			// R[..j, ..j]ᵀ A[j, ..j]ᵀ on the first j entries.
+			for i in 0..j {
+				let mut s = T::zero();
+				for k in 0..j {
+					s += ws.pp_mat2.get(k, i) * ws.pp_mat.get(j, k);
+				}
+				*ws.p_vec.get_mut(i) = -s;
+			}
+			*ws.p_vec.get_mut(j) = T::one();
+			let solved =
+				utils::solve_leading_block(&ws.pp_mat, j + 1, &mut ws.pp_lu, &mut ws.p_vec);
+			debug_assert!(
+				solved,
+				"inverse_retract: Y is not in the image of the QR retraction at X"
+			);
+			for i in 0..=j {
+				*ws.pp_mat2.get_mut(i, j) = ws.p_vec.get(i);
+			}
+		}
+		result.gemm(T::one(), other.as_view(), ws.pp_mat2.as_view(), T::zero());
+		result.sub_assign(point);
 	}
 
 	#[inline]
@@ -268,6 +300,10 @@ where
 		self.project_tangent(point, euclidean_grad, result, ws);
 	}
 
+	/// Hess f(X)[Z] = P_X(∇²f(X)[Z] − Z sym(Xᵀ∇f(X))).
+	///
+	/// Z sym(XᵀG) is not tangent in general, so the projection must be
+	/// applied to the whole expression (Absil et al., 2008, §5.5.4).
 	#[inline]
 	fn euclidean_to_riemannian_hessian(
 		&self,
@@ -278,23 +314,26 @@ where
 		result: &mut Self::TangentVector,
 		ws: &mut Self::Workspace,
 	) {
-		self.project_tangent(point, euclidean_hvp, result, ws);
 		ws.pp_mat.gemm_at(
 			T::one(),
 			point.as_view(),
 			euclidean_grad.as_view(),
 			T::zero(),
 		);
-		Self::symmetrize_in_place(&mut ws.pp_mat, self.p);
+		utils::symmetrize_in_place(&mut ws.pp_mat, self.p);
+		result.copy_from(euclidean_hvp);
 		result.gemm(
 			-T::one(),
 			tangent_vector.as_view(),
 			ws.pp_mat.as_view(),
 			T::one(),
 		);
+		self.project_in_place(point, result, ws);
 	}
 
-	/// Transport by projection: τ_{X→Y}(Z) = P_Y(Z).
+	/// Vector transport by projection, τ_{X→Y}(Z) = P_Y(Z). This is not
+	/// the parallel transport of the embedded metric, but a valid vector
+	/// transport for every retraction.
 	#[inline]
 	fn parallel_transport(
 		&self,
@@ -307,17 +346,13 @@ where
 		self.project_tangent(to, vector, result, ws);
 	}
 
+	/// Haar-distributed point: qf of a standard Gaussian matrix.
 	fn random_point<R: rand::Rng + ?Sized>(&self, rng: &mut R, result: &mut Self::Point) {
-		let mut a: B::Matrix = MatrixOps::zeros(self.n, self.p);
-		utils::fill_normal_matrix(&mut a, rng);
-
-		let (bs, k) = B::Matrix::qr_h_factor_shape(self.n, self.p);
-		let mut r = B::Matrix::zeros(self.p, self.p);
-		let mut h = B::Matrix::zeros(bs, k);
-		let mut scratch = B::Matrix::create_qr_scratch(self.n, self.p);
-
-		a.qr(result, &mut r, &mut h, &mut scratch);
-		fix_qr_signs::<T, B>(result, &r, self.p);
+		let mut ws = self.create_workspace(result);
+		utils::fill_normal_matrix(&mut ws.np_mat, rng);
+		ws.np_mat
+			.qr(result, &mut ws.pp_mat, &mut ws.qr_h, &mut ws.decomp_scratch);
+		fix_qr_signs(result, &ws.pp_mat);
 	}
 
 	fn random_tangent<R: rand::Rng + ?Sized>(
@@ -326,45 +361,21 @@ where
 		rng: &mut R,
 		result: &mut Self::TangentVector,
 	) {
-		utils::fill_normal_matrix(result, rng);
-
-		let z = result.clone();
 		let mut ws = self.create_workspace(point);
-		self.project_tangent(point, &z, result, &mut ws);
-
-		let norm = self.norm(point, result, &mut ws);
-		if norm > T::EPSILON {
-			result.scale_mut(T::one() / norm);
-		}
+		utils::fill_normal_matrix(result, rng);
+		self.project_in_place(point, result, &mut ws);
+		let norm = result.norm();
+		result.scale_mut(T::one() / norm);
 	}
 
-	/// Chordal distance: d(X, Y) = ‖X − Y‖_F.
+	/// Chordal distance ‖X − Y‖_F, a first-order approximation of the
+	/// geodesic distance (which has no closed form for the embedded metric).
 	///
-	/// Uses `frobenius_dot` to avoid column-stride issues.
-	/// Equivalent to computing the embedding distance directly.
+	/// ‖X − Y‖²_F = 2p − 2⟨X, Y⟩_F for points of St(n, p).
 	fn distance(&self, x: &Self::Point, y: &Self::Point) -> T {
-		// ‖X − Y‖²_F = ‖X‖²_F + ‖Y‖²_F − 2⟨X,Y⟩_F
-		//             = p + p − 2⟨X,Y⟩_F          (since XᵀX = Iₚ)
-		//             = 2(p − ⟨X,Y⟩_F)
-		let inner = x.frobenius_dot(y);
-		let p_t = <T as Scalar>::from_f64(self.p as f64);
-		let two = T::one() + T::one();
-		let arg = two * (p_t - inner);
-		if arg <= T::zero() {
-			T::zero()
-		} else {
-			<T as Float>::sqrt(arg)
-		}
-	}
-
-	#[inline]
-	fn has_exact_exp_log(&self) -> bool {
-		false
-	}
-
-	#[inline]
-	fn is_flat(&self) -> bool {
-		false
+		let two = <T as Scalar>::from_f64(2.0);
+		let p = <T as crate::linalg::RealScalar>::from_usize(self.p);
+		Float::sqrt(Float::max(T::zero(), two * (p - x.frobenius_dot(y))))
 	}
 
 	#[inline]
@@ -382,12 +393,10 @@ where
 		y.mat_axpy(alpha, x, T::one());
 	}
 
-	#[inline]
 	fn allocate_point(&self) -> Self::Point {
 		B::Matrix::zeros(self.n, self.p)
 	}
 
-	#[inline]
 	fn allocate_tangent(&self) -> Self::TangentVector {
 		B::Matrix::zeros(self.n, self.p)
 	}
