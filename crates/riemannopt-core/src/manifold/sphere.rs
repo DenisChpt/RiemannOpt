@@ -72,9 +72,9 @@ where
 {
 	/// Exponential map: `result ← Exp_x(v)`.
 	///
-	/// Below `SMALL_ANGLE_THRESHOLD` the Taylor expansions
-	/// cos t ≈ 1 − t²/2 and sin t / t ≈ 1 − t²/6 avoid the cancellation in
-	/// sin(t)/t.
+	/// Below `SMALL_ANGLE_THRESHOLD` the expansions cos t ≈ 1 − t²/2 and
+	/// sin t / t ≈ 1 − t²/6 are exact to rounding and define sin(t)/t at
+	/// t = 0.
 	pub fn exp_map(&self, x: &B::Vector, v: &B::Vector, result: &mut B::Vector) {
 		let t = v.norm();
 		let (cos_t, sinc_t) = if t < T::SMALL_ANGLE_THRESHOLD {

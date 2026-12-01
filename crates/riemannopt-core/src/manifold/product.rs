@@ -257,16 +257,6 @@ where
 		<T as Float>::sqrt(d1 * d1 + d2 * d2)
 	}
 
-	#[inline]
-	fn has_exact_exp_log(&self) -> bool {
-		self.manifold1.has_exact_exp_log() && self.manifold2.has_exact_exp_log()
-	}
-
-	#[inline]
-	fn is_flat(&self) -> bool {
-		self.manifold1.is_flat() && self.manifold2.is_flat()
-	}
-
 	// ════════════════════════════════════════════════════════════════════════
 	// Vector ops
 	// ════════════════════════════════════════════════════════════════════════

@@ -453,6 +453,24 @@ where
 		self.project_tangent(point, euclidean_grad, result, ws);
 	}
 
+	/// Projection of the Hessian triple. The curvature term of the
+	/// Riemannian Hessian only involves the component of the Euclidean
+	/// gradient normal to T_X M_k, which a tangent triple does not have, so
+	/// the projection is exact for the arguments this signature can carry.
+	/// Problems with a general ambient gradient G build the Hessian with
+	/// [`hessian_from_products`](FixedRank::hessian_from_products).
+	fn euclidean_to_riemannian_hessian(
+		&self,
+		point: &Self::Point,
+		_euclidean_grad: &Self::TangentVector,
+		euclidean_hvp: &Self::TangentVector,
+		_tangent_vector: &Self::TangentVector,
+		result: &mut Self::TangentVector,
+		ws: &mut Self::Workspace,
+	) {
+		self.project_tangent(point, euclidean_hvp, result, ws);
+	}
+
 	/// Vector transport by projection (Manopt's `transp`): the ambient form
 	/// Z = (U₁M + U_p₁)V₁ᵀ + U₁V_p₁ᵀ projected onto T_{X₂} M_k, computed on
 	/// the factors:

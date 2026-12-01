@@ -22,10 +22,28 @@
 //! [`IdentityPreconditioner`] for none: it is a zero-sized type that the
 //! compiler removes.
 //!
-//! ```ignore
+//! ```
+//! use riemannopt_core::linalg::{DefaultBackend, LinAlgBackend, MatrixOps, VectorOps};
+//! use riemannopt_core::manifold::Sphere;
 //! use riemannopt_core::preconditioner::IdentityPreconditioner;
+//! use riemannopt_core::problem::sphere::RayleighQuotient;
+//! use riemannopt_core::solver::{LBFGS, LBFGSConfig, Solver, StoppingCriterion};
 //!
-//! let result = solver.solve(&problem, &manifold, &x0, &mut IdentityPreconditioner, &stop);
+//! /// The smallest eigenvalue of diag(1, 2, 3), the minimum of xᵀAx on S².
+//! fn smallest_eigenvalue<B: LinAlgBackend<f64>>() -> f64 {
+//!     let a = B::Matrix::from_fn(3, 3, |i, j| if i == j { (i + 1) as f64 } else { 0.0 });
+//!     let problem = RayleighQuotient::<f64, B>::new(a);
+//!     let sphere = Sphere::<f64, B>::new(3);
+//!     let x0 = B::Vector::from_fn(3, |_| 3f64.sqrt().recip());
+//!     let stop = StoppingCriterion::new().with_gradient_tolerance(1e-10);
+//!
+//!     let mut solver = LBFGS::new(LBFGSConfig::default());
+//!     let result = solver.solve(&problem, &sphere, &x0, &mut IdentityPreconditioner, &stop);
+//!     assert!(result.termination_reason.is_success());
+//!     result.value
+//! }
+//!
+//! assert!((smallest_eigenvalue::<DefaultBackend>() - 1.0).abs() < 1e-12);
 //! ```
 //!
 //! [`IdentityPreconditioner`]: crate::preconditioner::IdentityPreconditioner

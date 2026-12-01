@@ -35,9 +35,15 @@ use crate::var::{MVar, SVar, VVar};
 ///
 /// # Example
 ///
-/// ```ignore
-/// let problem = AutoDiffProblem::<f64, FaerBackend, _>::new(|s, x| {
-///     let ax = s.mat_vec(a_var, x);
+/// ```
+/// use riemannopt_autodiff::AutoDiffProblem;
+/// use riemannopt_core::linalg::{DefaultBackend, Mat, MatrixOps};
+///
+/// // f(x) = xᵀAx; constants are recorded at every evaluation.
+/// let a = Mat::<f64>::from_fn(3, 3, |i, j| if i == j { 1.0 } else { 0.0 });
+/// let problem = AutoDiffProblem::<f64, DefaultBackend, _>::new(move |s, x| {
+///     let a = s.constant_matrix(&a);
+///     let ax = s.mat_vec(a, x);
 ///     s.dot(x, ax)
 /// });
 /// ```

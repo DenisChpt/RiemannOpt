@@ -31,13 +31,13 @@ use crate::types::Scalar;
 use num_traits::Float;
 use std::fmt::Debug;
 
-/// Trait for Riemannian manifolds.
+/// A Riemannian manifold, with the operations that optimisation solvers need.
 ///
-/// # Type Parameters
-///
-/// - `T`: The scalar type (f32 or f64)
-/// - `D`: The dimension type of the manifold's representation
-///
+/// `T` is the scalar type. Points and tangent vectors are stored in the
+/// types the manifold chooses (vectors, matrices, factorisations, tuples);
+/// every operation writes into a caller-provided buffer and draws its
+/// scratch space from [`Manifold::Workspace`], so that none allocates.
+/// Dimensions are checked with debug assertions only.
 pub trait Manifold<T: Scalar>: Debug + Send + Sync {
 	/// The type of data for a point (e.g., linalg::Vec<T> or linalg::Mat<T>).
 	type Point: Clone + Debug + Send + Sync;
@@ -209,10 +209,10 @@ pub trait Manifold<T: Scalar>: Debug + Send + Sync {
 		ws: &mut Self::Workspace,
 	);
 
-	/// Computes the inverse retraction (logarithmic map).
-	///
-	/// This is the inverse of the retraction, mapping from the manifold
-	/// back to the tangent space.
+	/// Inverse of [`retract`](Manifold::retract): the tangent vector v at
+	/// `point` with R_point(v) = `other`, where it exists (near `point`). It
+	/// is the logarithmic map only for manifolds whose retraction is the
+	/// exponential map.
 	///
 	/// # Arguments
 	///
@@ -238,6 +238,12 @@ pub trait Manifold<T: Scalar>: Debug + Send + Sync {
 	/// * `point` - A point on the manifold
 	/// * `euclidean_grad` - The Euclidean gradient at `point`
 	/// * `result` - Pre-allocated output buffer for the Riemannian gradient
+	///
+	/// # Default Implementation
+	///
+	/// The orthogonal projection of ∇f onto T_p M: the Riemannian gradient
+	/// on a Riemannian submanifold of a Euclidean space (induced metric).
+	/// Manifolds with another metric override it.
 	#[inline]
 	fn euclidean_to_riemannian_gradient(
 		&self,
@@ -249,19 +255,20 @@ pub trait Manifold<T: Scalar>: Debug + Send + Sync {
 		self.project_tangent(point, euclidean_grad, result, ws);
 	}
 
-	/// Converts an Euclidean Hessian-vector product to the Riemannian Hessian-vector product.
+	/// Converts a Euclidean Hessian-vector product to the Riemannian one.
 	///
-	/// Given the Euclidean gradient ∇f, the Euclidean Hessian-vector product ∇²f[ξ],
-	/// and a tangent vector ξ ∈ T_p ℳ, computes the Riemannian Hessian-vector product
-	/// Hess f[ξ] which accounts for the manifold curvature.
+	/// Given the Euclidean gradient ∇f, the Euclidean Hessian-vector
+	/// product ∇²f[ξ] and the tangent vector ξ ∈ T_p ℳ, computes
+	/// Hess f(p)[ξ]. On a Riemannian submanifold of a Euclidean space,
 	///
-	/// # Default Implementation
+	/// ```text
+	/// Hess f(p)[ξ] = P_p(∇²f(p)[ξ]) + W_p(ξ, P_p^⊥ ∇f(p)),
+	/// ```
 	///
-	/// Projects the Euclidean Hessian-vector product onto the tangent space.
-	/// This is exact for Euclidean space and a reasonable approximation for
-	/// manifolds where the curvature correction is small. Manifolds with
-	/// significant curvature (Grassmann, Stiefel, Sphere) should override this.
-	#[inline]
+	/// where the Weingarten map W_p carries the curvature and only sees the
+	/// normal component of the gradient (Absil, Mahony & Trumpf, *An
+	/// extrinsic look at the Riemannian Hessian*, 2013). Projecting ∇²f[ξ]
+	/// alone is therefore wrong on curved manifolds, and there is no default.
 	fn euclidean_to_riemannian_hessian(
 		&self,
 		point: &Self::Point,
@@ -270,12 +277,7 @@ pub trait Manifold<T: Scalar>: Debug + Send + Sync {
 		tangent_vector: &Self::TangentVector,
 		result: &mut Self::TangentVector,
 		ws: &mut Self::Workspace,
-	) {
-		// Default: just project the Euclidean HVP onto the tangent space
-		let _ = euclidean_grad;
-		let _ = tangent_vector;
-		self.project_tangent(point, euclidean_hvp, result, ws);
-	}
+	);
 
 	/// Vector transport of `vector` ∈ T_from ℳ to T_to ℳ.
 	///
@@ -345,29 +347,8 @@ pub trait Manifold<T: Scalar>: Debug + Send + Sync {
 	///
 	/// # Returns
 	///
-	/// The geodesic distance d(x, y).
-	///
-	/// # Default Implementation
-	///
-	/// Uses the norm of the logarithmic map.
+	/// The geodesic distance d(x, y) of the metric. Cold path: may allocate.
 	fn distance(&self, x: &Self::Point, y: &Self::Point) -> T;
-
-	/// Checks if the manifold has a closed-form exponential map.
-	///
-	/// Some manifolds (like spheres) have efficient closed-form exponential
-	/// maps, while others require numerical approximation.
-	#[inline]
-	fn has_exact_exp_log(&self) -> bool {
-		false
-	}
-
-	/// Checks if the manifold has curvature.
-	///
-	/// Flat manifolds (like Euclidean space) have zero curvature.
-	#[inline]
-	fn is_flat(&self) -> bool {
-		false
-	}
 
 	// ============================================================================
 	// Vector Operations for Optimization

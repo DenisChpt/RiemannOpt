@@ -46,7 +46,6 @@ pub trait RealScalar:
 	+ std::ops::DivAssign
 {
 	fn from_f64_const(v: f64) -> Self;
-	fn to_f64_lossy(self) -> f64;
 	fn from_usize(v: usize) -> Self;
 }
 
@@ -54,10 +53,6 @@ impl RealScalar for f32 {
 	#[inline]
 	fn from_f64_const(v: f64) -> Self {
 		v as f32
-	}
-	#[inline]
-	fn to_f64_lossy(self) -> f64 {
-		self as f64
 	}
 	#[inline]
 	fn from_usize(v: usize) -> Self {
@@ -69,10 +64,6 @@ impl RealScalar for f64 {
 	#[inline]
 	fn from_f64_const(v: f64) -> Self {
 		v
-	}
-	#[inline]
-	fn to_f64_lossy(self) -> f64 {
-		self
 	}
 	#[inline]
 	fn from_usize(v: usize) -> Self {

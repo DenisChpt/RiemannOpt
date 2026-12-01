@@ -304,6 +304,21 @@ where
 		result.copy_from(vector);
 	}
 
+	/// The metric is flat (an open subset of 𝕊ⁿ in svec coordinates):
+	/// Hess f = ∇²f.
+	#[inline]
+	fn euclidean_to_riemannian_hessian(
+		&self,
+		_point: &Self::Point,
+		_euclidean_grad: &Self::TangentVector,
+		euclidean_hvp: &Self::TangentVector,
+		_tangent_vector: &Self::TangentVector,
+		result: &mut Self::TangentVector,
+		_ws: &mut Self::Workspace,
+	) {
+		result.copy_from(euclidean_hvp);
+	}
+
 	#[inline]
 	fn inner_product(
 		&self,
@@ -431,16 +446,6 @@ where
 		let mut diff = y.clone();
 		diff.sub_assign(x);
 		diff.norm()
-	}
-
-	#[inline]
-	fn has_exact_exp_log(&self) -> bool {
-		false
-	}
-
-	#[inline]
-	fn is_flat(&self) -> bool {
-		true
 	}
 
 	#[inline]

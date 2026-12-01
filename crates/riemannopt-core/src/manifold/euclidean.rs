@@ -137,6 +137,20 @@ where
 		result.copy_from(vector);
 	}
 
+	/// The space is flat: Hess f = ∇²f.
+	#[inline]
+	fn euclidean_to_riemannian_hessian(
+		&self,
+		_point: &Self::Point,
+		_euclidean_grad: &Self::TangentVector,
+		euclidean_hvp: &Self::TangentVector,
+		_tangent_vector: &Self::TangentVector,
+		result: &mut Self::TangentVector,
+		_ws: &mut (),
+	) {
+		result.copy_from(euclidean_hvp);
+	}
+
 	/// ⟨u, v⟩_x = u^T v
 	#[inline]
 	fn inner_product(
@@ -236,16 +250,6 @@ where
 		diff.copy_from(y);
 		diff.sub_assign(x);
 		diff.norm()
-	}
-
-	#[inline]
-	fn has_exact_exp_log(&self) -> bool {
-		true
-	}
-
-	#[inline]
-	fn is_flat(&self) -> bool {
-		true
 	}
 
 	// ════════════════════════════════════════════════════════════════════════

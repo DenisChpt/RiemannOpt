@@ -18,17 +18,24 @@
 //!
 //! # Type aliases
 //!
-//! Use [`DefaultBackend`], [`Vec`], and [`Mat`] for backend-agnostic code:
+//! Write code generic over the backend `B` and its types `B::Vector` and
+//! `B::Matrix`; [`DefaultBackend`], [`Vec`] and [`Mat`] name the active
+//! backend and its types. On these concrete types, inherent methods of the
+//! backend take precedence over the traits' methods of the same name.
 //!
-//! ```rust,ignore
-//! use riemannopt_core::linalg::{Vec, Mat, VectorOps, MatrixOps};
+//! ```
+//! use riemannopt_core::linalg::{DefaultBackend, LinAlgBackend, MatrixOps, MatrixView};
 //!
-//! let v = Vec::<f64>::zeros(10);
-//! let m = Mat::<f64>::identity(3);
+//! /// ‖I‖²_F = n, for any backend.
+//! fn identity_norm_sq<B: LinAlgBackend<f64>>(n: usize) -> f64 {
+//!     let identity = B::Matrix::identity(n);
+//!     identity.frobenius_dot(&identity)
+//! }
+//!
+//! assert_eq!(identity_norm_sq::<DefaultBackend>(3), 3.0);
 //! ```
 
 pub mod traits;
-pub mod types;
 
 // ── Backend modules ──────────────────────────────────────────────────────
 
@@ -47,7 +54,6 @@ pub use traits::{
 	DecompositionOps, ElementWise, LinAlgBackend, MatOf, MatrixOps, MatrixView, RealScalar, VecOf,
 	VectorOps, VectorView,
 };
-pub use types::{CholeskyResult, EigenResult, QrResult, SvdResult};
 
 #[cfg(feature = "faer-backend")]
 pub use faer_backend::FaerBackend;

@@ -10,15 +10,14 @@
 //! - [`manifold`]: [`Manifold`] trait + implementations (Sphere, Stiefel, Grassmann, …)
 //! - [`problem`]: [`Problem`] trait for cost functions on manifolds
 //! - [`solver`]: [`Solver`] trait + solvers (SGD, Adam, L-BFGS, CG, Trust-Region, …)
-//! - [`error`]: Error types
-//! - [`types`]: [`Scalar`] trait and numerical constants
+//! - [`preconditioner`]: approximations of the inverse Hessian for the solvers
+//! - [`types`]: the [`Scalar`] trait
 
 #[cfg(not(any(feature = "faer-backend", feature = "nalgebra-backend")))]
 compile_error!(
 	"riemannopt-core needs a linear algebra backend: enable `faer-backend` or `nalgebra-backend`"
 );
 
-pub mod error;
 pub mod linalg;
 pub mod manifold;
 pub mod preconditioner;
@@ -30,7 +29,6 @@ pub mod types;
 // Top-level re-exports
 // ────────────────────────────────────────────────────────────────────────────
 
-pub use error::{ManifoldError, OptimizerError, Result};
 pub use manifold::Manifold;
 pub use problem::Problem;
 pub use solver::{Solver, SolverResult, StoppingCriterion, TerminationReason};
@@ -42,8 +40,10 @@ pub use types::Scalar;
 
 /// Convenient wildcard import for common types and traits.
 pub mod prelude {
-	pub use crate::error::{ManifoldError, OptimizerError, Result};
 	pub use crate::manifold::Manifold;
+	pub use crate::preconditioner::{
+		IdentityPreconditioner, JacobiPreconditioner, LbfgsPreconditioner, Preconditioner,
+	};
 	pub use crate::problem::{CountingProblem, Problem, QuadraticCost};
 
 	// Problem implementations
