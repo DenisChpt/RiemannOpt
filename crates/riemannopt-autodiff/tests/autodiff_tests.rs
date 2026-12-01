@@ -19,7 +19,9 @@ use riemannopt_core::linalg::{
 use riemannopt_core::manifold::{Euclidean, Grassmann, Manifold, Sphere, Stiefel};
 use riemannopt_core::preconditioner::IdentityPreconditioner;
 use riemannopt_core::problem::Problem;
-use riemannopt_core::solver::{LBFGS, LBFGSConfig, SGD, SGDConfig, Solver, StoppingCriterion};
+use riemannopt_core::solver::{
+	LBFGS, LBFGSConfig, SGD, SGDConfig, Solver, StoppingCriterion, TrustRegion,
+};
 
 use riemannopt_autodiff::{AdSession, AutoDiffMatProblem, AutoDiffProblem, MVar, SVar, VVar};
 
@@ -1078,35 +1080,83 @@ fn solver_lbfgs_ridge_regression() {
 //  E. Zero-allocation guarantee
 // ════════════════════════════════════════════════════════════════════════
 
+/// Once a first pass has sized the arenas, recording and differentiating
+/// the same graph allocates nothing.
 #[test]
-fn zero_alloc_second_iteration() {
+fn second_pass_does_not_allocate() {
 	let n = 10;
-	let a = random_spd_matrix(n);
-	let x = random_vector(n);
-
+	let (a, x) = (random_spd_matrix(n), random_vector(n));
 	let mut session = AdSession::<f64, B>::new();
+	let pass = |session: &mut AdSession<f64, B>| {
+		session.reset();
+		let xv = session.input_vector(&x);
+		let am = session.constant_matrix(&a);
+		let ax = session.mat_vec(am, xv);
+		let loss = session.dot(xv, ax);
+		session.backward(loss);
+	};
+	pass(&mut session);
+	let info = allocation_counter::measure(|| pass(&mut session));
+	assert_eq!(info.count_total, 0);
+}
 
-	// First run: allocates buffers
-	let xv = session.input_vector(&x);
-	let am = session.constant_matrix(&a);
-	let loss = session.quad_form(xv, am);
-	session.backward(loss);
-
-	// Record capacities after first run
-	let caps_after_first = session.arena_capacities();
-
-	// Second run: should reuse all buffers
-	session.reset();
-	let xv = session.input_vector(&x);
-	let am = session.constant_matrix(&a);
-	let loss = session.quad_form(xv, am);
-	session.backward(loss);
-
-	let caps_after_second = session.arena_capacities();
-	assert_eq!(
-		caps_after_second, caps_after_first,
-		"arena grew on second iteration"
-	);
+/// Solvers on an AD-defined cost allocate as much for 2 iterations as for
+/// 12: their loops, the recording and the backward pass included, allocate
+/// nothing.
+#[test]
+fn solver_loops_on_autodiff_problems_do_not_allocate() {
+	let n = 8;
+	let a = random_spd_matrix(n);
+	let problem = AutoDiffProblem::<f64, B, _>::new(move |s, x| {
+		let am = s.constant_matrix(&a);
+		let ax = s.mat_vec(am, x);
+		s.dot(x, ax)
+	});
+	let sphere = Sphere::<f64, B>::new(n);
+	let mut x0 = sphere.allocate_point();
+	with_rng(|rng| sphere.random_point(rng, &mut x0));
+	let stop = |iterations| StoppingCriterion {
+		max_iterations: Some(iterations),
+		max_time: None,
+		max_function_evaluations: None,
+		gradient_tolerance: None,
+		function_tolerance: None,
+		step_tolerance: None,
+		target_value: None,
+	};
+	let lbfgs = |k| {
+		LBFGS::new(LBFGSConfig::default())
+			.solve(
+				&problem,
+				&sphere,
+				&x0,
+				&mut IdentityPreconditioner,
+				&stop(k),
+			)
+			.iterations
+	};
+	let trust_region = |k| {
+		TrustRegion::with_default_config()
+			.solve(
+				&problem,
+				&sphere,
+				&x0,
+				&mut IdentityPreconditioner,
+				&stop(k),
+			)
+			.iterations
+	};
+	for (name, solve) in [
+		("L-BFGS", &lbfgs as &dyn Fn(usize) -> usize),
+		("trust region", &trust_region),
+	] {
+		solve(2);
+		let (mut few, mut many) = (0, 0);
+		let few_allocations = allocation_counter::measure(|| few = solve(2)).count_total;
+		let many_allocations = allocation_counter::measure(|| many = solve(12)).count_total;
+		assert!(many > few, "{name}: stopped after {many} iterations");
+		assert_eq!(few_allocations, many_allocations, "{name}");
+	}
 }
 
 // ════════════════════════════════════════════════════════════════════════

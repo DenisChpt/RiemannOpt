@@ -60,23 +60,6 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		self.input_matrix_count = 0;
 	}
 
-	/// Returns the total capacity (in slots) of the pool and gradient arenas.
-	///
-	/// Useful for verifying that repeated forward/backward passes do not
-	/// allocate after the first iteration.  Returns
-	/// `(pool_scalars, pool_vectors, pool_matrices,
-	///   grad_scalars, grad_vectors, grad_matrices)`.
-	pub const fn arena_capacities(&self) -> (usize, usize, usize, usize, usize, usize) {
-		(
-			self.pool.scalars.capacity(),
-			self.pool.vectors.capacity(),
-			self.pool.matrices.capacity(),
-			self.grad.scalars.capacity(),
-			self.grad.vectors.capacity(),
-			self.grad.matrices.capacity(),
-		)
-	}
-
 	// ═══════════════════════════════════════════════════════════════════
 	//  Input creation
 	// ═══════════════════════════════════════════════════════════════════
