@@ -1,7 +1,7 @@
 use pyo3::prelude::*;
 use riemannopt_core::solver::SolverResult;
 
-use crate::convert::{Mat64, Vec64, col_to_numpy_1d, mat_to_numpy_2d};
+use crate::convert::{Mat64, Vec64, matrix_to_numpy, vector_to_numpy};
 
 /// Internal storage for the solution point.
 pub(crate) enum PointData {
@@ -9,7 +9,8 @@ pub(crate) enum PointData {
 	Matrix(Mat64),
 }
 
-#[pyclass(name = "SolverResult")]
+/// The outcome of `solve`.
+#[pyclass(name = "SolverResult", frozen)]
 pub struct PySolverResult {
 	#[pyo3(get)]
 	pub value: f64,
@@ -31,7 +32,7 @@ pub struct PySolverResult {
 }
 
 impl PySolverResult {
-	pub fn from_vec_result(r: SolverResult<f64, Vec64>) -> Self {
+	pub fn from_vector(r: SolverResult<f64, Vec64>) -> Self {
 		Self {
 			value: r.value,
 			gradient_norm: r.gradient_norm,
@@ -45,7 +46,7 @@ impl PySolverResult {
 		}
 	}
 
-	pub fn from_mat_result(r: SolverResult<f64, Mat64>) -> Self {
+	pub fn from_matrix(r: SolverResult<f64, Mat64>) -> Self {
 		Self {
 			value: r.value,
 			gradient_norm: r.gradient_norm,
@@ -62,11 +63,12 @@ impl PySolverResult {
 
 #[pymethods]
 impl PySolverResult {
+	/// The last iterate, as a new array.
 	#[getter]
-	fn point(&self, py: Python<'_>) -> Py<PyAny> {
+	fn point(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
 		match &self.point {
-			PointData::Vector(v) => col_to_numpy_1d(py, v).into_any().unbind(),
-			PointData::Matrix(m) => mat_to_numpy_2d(py, m).into_any().unbind(),
+			PointData::Vector(v) => Ok(vector_to_numpy(py, v)),
+			PointData::Matrix(m) => matrix_to_numpy(py, m),
 		}
 	}
 

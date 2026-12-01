@@ -6,6 +6,8 @@ use riemannopt_core::solver::{
 	TrustRegionConfig,
 };
 
+use crate::convert::value_error;
+
 // ════════════════════════════════════════════════════════════════════════
 //  Dynamic solver enum
 // ════════════════════════════════════════════════════════════════════════
@@ -40,7 +42,8 @@ pub(crate) use with_solver;
 //  Python class
 // ════════════════════════════════════════════════════════════════════════
 
-/// Wrapper around `DynSolver`, used as parameter to `solve()`.
+/// An optimisation algorithm, created by `SGD`, `Adam`, `LBFGS`, `CG` or
+/// `TrustRegion` and passed to `solve`.
 #[pyclass(name = "Solver")]
 pub struct PySolver {
 	pub(crate) inner: DynSolver,
@@ -50,6 +53,28 @@ pub struct PySolver {
 //  Factory functions (Python calls SGD(...), Adam(...), etc.)
 // ════════════════════════════════════════════════════════════════════════
 
+fn positive(name: &str, value: f64) -> PyResult<f64> {
+	if value > 0.0 && value.is_finite() {
+		Ok(value)
+	} else {
+		Err(value_error(format!(
+			"{name} must be positive and finite, got {value}"
+		)))
+	}
+}
+
+fn unit_interval(name: &str, value: f64) -> PyResult<f64> {
+	if (0.0..1.0).contains(&value) {
+		Ok(value)
+	} else {
+		Err(value_error(format!(
+			"{name} must lie in [0, 1), got {value}"
+		)))
+	}
+}
+
+/// Riemannian gradient descent with a constant step, optionally with
+/// momentum (heavy ball, or Nesterov) and gradient norm clipping.
 #[pyfunction]
 #[pyo3(signature = (learning_rate=0.01, momentum=0.0, nesterov=false, gradient_clip=None))]
 pub fn sgd(
@@ -57,61 +82,60 @@ pub fn sgd(
 	momentum: f64,
 	nesterov: bool,
 	gradient_clip: Option<f64>,
-) -> PySolver {
-	let mom = if momentum > 0.0 {
-		if nesterov {
-			MomentumMethod::Nesterov {
-				coefficient: momentum,
-			}
-		} else {
-			MomentumMethod::Classical {
-				coefficient: momentum,
-			}
-		}
-	} else {
-		MomentumMethod::None
+) -> PyResult<PySolver> {
+	let learning_rate = positive("learning_rate", learning_rate)?;
+	let coefficient = unit_interval("momentum", momentum)?;
+	let method = match (coefficient > 0.0, nesterov) {
+		(false, false) => MomentumMethod::None,
+		(false, true) => return Err(value_error("nesterov=True needs a positive momentum")),
+		(true, false) => MomentumMethod::Classical { coefficient },
+		(true, true) => MomentumMethod::Nesterov { coefficient },
 	};
-
 	let mut config = SGDConfig::new()
 		.with_constant_step_size(learning_rate)
-		.with_momentum(mom);
+		.with_momentum(method);
 	if let Some(clip) = gradient_clip {
-		config = config.with_gradient_clip(clip);
+		config = config.with_gradient_clip(positive("gradient_clip", clip)?);
 	}
-
-	PySolver {
+	Ok(PySolver {
 		inner: DynSolver::SGD(SGD::new(config)),
-	}
+	})
 }
 
+/// Riemannian Adam (Bécigneul & Ganea, 2019).
 #[pyfunction]
 #[pyo3(signature = (learning_rate=0.001, beta1=0.9, beta2=0.999, epsilon=1e-8))]
-pub fn adam(learning_rate: f64, beta1: f64, beta2: f64, epsilon: f64) -> PySolver {
+pub fn adam(learning_rate: f64, beta1: f64, beta2: f64, epsilon: f64) -> PyResult<PySolver> {
 	let config = AdamConfig {
-		learning_rate,
-		beta1,
-		beta2,
-		epsilon,
+		learning_rate: positive("learning_rate", learning_rate)?,
+		beta1: unit_interval("beta1", beta1)?,
+		beta2: unit_interval("beta2", beta2)?,
+		epsilon: positive("epsilon", epsilon)?,
 		use_amsgrad: false,
 		gradient_clip: None,
 	};
-
-	PySolver {
+	Ok(PySolver {
 		inner: DynSolver::Adam(Adam::new(config)),
-	}
+	})
 }
 
+/// Riemannian L-BFGS with a strong Wolfe line search, keeping `memory`
+/// curvature pairs.
 #[pyfunction]
 #[pyo3(signature = (memory=10))]
-pub fn lbfgs(memory: usize) -> PySolver {
-	PySolver {
+pub fn lbfgs(memory: usize) -> PyResult<PySolver> {
+	if memory == 0 {
+		return Err(value_error("memory must be at least 1"));
+	}
+	Ok(PySolver {
 		inner: DynSolver::LBFGS(LBFGS::new(LBFGSConfig {
 			memory_size: memory,
 			..LBFGSConfig::default()
 		})),
-	}
+	})
 }
 
+/// Riemannian nonlinear conjugate gradient.
 #[pyfunction]
 pub fn cg() -> PySolver {
 	PySolver {
@@ -119,6 +143,8 @@ pub fn cg() -> PySolver {
 	}
 }
 
+/// Riemannian trust region with a truncated conjugate gradient inner
+/// solver (Steihaug–Toint).
 #[pyfunction]
 pub fn trust_region() -> PySolver {
 	PySolver {

@@ -1,3 +1,10 @@
+//! Python bindings of `RiemannOpt`.
+//!
+//! Every argument is validated when it crosses the boundary and raises
+//! `ValueError` if invalid; `solve` then releases the GIL for the whole
+//! optimisation, which runs in Rust (cost functions recorded with an
+//! `AdSession` included).
+
 use pyo3::prelude::*;
 
 mod autodiff;
@@ -10,13 +17,13 @@ mod result;
 mod solver;
 mod stopping;
 
-/// Force all internal linear algebra to run on a single thread.
+/// Runs every linear algebra kernel on the calling thread.
 #[pyfunction]
 fn disable_parallelism() {
 	riemannopt_core::linalg::parallel_policy::disable_parallelism();
 }
 
-/// Restore size-based multi-threading (the default).
+/// Lets large linear algebra kernels run in parallel (the default).
 #[pyfunction]
 fn enable_parallelism() {
 	riemannopt_core::linalg::parallel_policy::enable_parallelism();

@@ -1,205 +1,120 @@
-//! Dispatch `solve()` across (solver × manifold × problem × preconditioner).
-//!
-//! Strategy: group manifolds by Point type (vector vs matrix), then
-//! dispatch solver, problem, and preconditioner within each group via macros.
+//! `solve`: checks the arguments, then runs the solver without the GIL on
+//! the concrete (solver, manifold, problem, preconditioner) combination.
 
 use numpy::{PyReadonlyArrayDyn, PyUntypedArrayMethods};
 use pyo3::prelude::*;
 
-use riemannopt_core::solver::{Solver, StoppingCriterion};
+use riemannopt_core::solver::Solver;
 
-use crate::convert::{Mat64, Vec64};
-use crate::manifold::{DynManifold, PointKind, PyManifold};
+use crate::convert::{Shape, value_error};
+use crate::manifold::{DynManifold, PyManifold, PyPoint};
 use crate::preconditioner::{DynPreconditioner, PyPreconditioner, with_preconditioner};
 use crate::problem::{DynMatProblem, DynProblem, DynVecProblem, PyProblem};
 use crate::result::PySolverResult;
 use crate::solver::{DynSolver, PySolver, with_solver};
 use crate::stopping::PyStoppingCriterion;
 
-// ════════════════════════════════════════════════════════════════════════
-//  Vector-manifold dispatch
-// ════════════════════════════════════════════════════════════════════════
-
-fn solve_vec<S: Solver<f64>>(
-	s: &mut S,
-	manifold: &DynManifold,
-	problem: &DynVecProblem,
-	point: &Vec64,
-	pre: &mut DynPreconditioner,
-	stop: &StoppingCriterion<f64>,
-) -> PySolverResult {
-	macro_rules! on_manifold {
-		($m:expr) => {
-			with_preconditioner!(pre, $m, |p| {
-				match problem {
-					DynVecProblem::AutoDiff(prob) => {
-						PySolverResult::from_vec_result(s.solve(prob, $m, point, p, stop))
-					}
-					DynVecProblem::Rayleigh(prob) => {
-						PySolverResult::from_vec_result(s.solve(prob, $m, point, p, stop))
-					}
-					DynVecProblem::Quadratic(prob) => {
-						PySolverResult::from_vec_result(s.solve(prob, $m, point, p, stop))
-					}
-					DynVecProblem::Rosenbrock(prob) => {
-						PySolverResult::from_vec_result(s.solve(prob, $m, point, p, stop))
-					}
-				}
-			})
-		};
-	}
-
-	match manifold {
-		DynManifold::Euclidean(m) => on_manifold!(m),
-		DynManifold::Sphere(m) => on_manifold!(m),
-		DynManifold::Hyperbolic(m) => on_manifold!(m),
-		_ => unreachable!("solve_vec called on non-vector manifold"),
-	}
-}
-
-// ════════════════════════════════════════════════════════════════════════
-//  Matrix-manifold dispatch
-// ════════════════════════════════════════════════════════════════════════
-
-fn solve_mat<S: Solver<f64>>(
-	s: &mut S,
-	manifold: &DynManifold,
-	problem: &DynMatProblem,
-	point: &Mat64,
-	pre: &mut DynPreconditioner,
-	stop: &StoppingCriterion<f64>,
-) -> PySolverResult {
-	macro_rules! on_manifold {
-		($m:expr) => {
-			with_preconditioner!(pre, $m, |p| {
-				match problem {
-					DynMatProblem::AutoDiff(prob) => {
-						PySolverResult::from_mat_result(s.solve(prob, $m, point, p, stop))
-					}
-					DynMatProblem::Brockett(prob) => {
-						PySolverResult::from_mat_result(s.solve(prob, $m, point, p, stop))
-					}
-					DynMatProblem::Procrustes(prob) => {
-						PySolverResult::from_mat_result(s.solve(prob, $m, point, p, stop))
-					}
-				}
-			})
-		};
-	}
-
-	match manifold {
-		DynManifold::Stiefel(m) => on_manifold!(m),
-		DynManifold::Grassmann(m) => on_manifold!(m),
-		DynManifold::SPD(m) => on_manifold!(m),
-		DynManifold::Oblique(m) => on_manifold!(m),
-		_ => unreachable!("solve_mat called on non-matrix manifold"),
-	}
-}
-
-// ════════════════════════════════════════════════════════════════════════
-//  Top-level Python entry point
-// ════════════════════════════════════════════════════════════════════════
-
-/// Solve a Riemannian optimization problem.
+/// Minimise `problem` over `manifold` from `initial_point`.
 ///
 /// Args:
-///     solver: The optimization algorithm to use.
-///     problem: The objective function (cost + gradient).
-///     manifold: The Riemannian manifold constraint.
-///     initial_point: Starting point as a numpy array.
-///     stopping: Optional stopping criteria.
-///     preconditioner: Optional preconditioner for second-order solvers.
-///         When ``None``, no preconditioning is applied.
+///     solver: The algorithm, from ``SGD``, ``Adam``, ``LBFGS``, ``CG`` or
+///         ``TrustRegion``.
+///     problem: The cost function.
+///     manifold: The manifold the minimisation is constrained to.
+///     initial_point: A point of the manifold, with the shape of its points.
+///     stopping: The stopping criteria; 1000 iterations and a gradient norm
+///         of 1e-6 by default.
+///     preconditioner: An approximation of the inverse Hessian, used by
+///         ``SGD``, ``CG`` and ``TrustRegion`` (``Adam`` and ``LBFGS``
+///         ignore it).
 ///
-/// Returns:
-///     SolverResult with the optimal point and convergence info.
+/// Raises:
+///     ValueError: If the shapes of the arguments disagree or if the initial
+///         point is not on the manifold.
 #[pyfunction]
 #[pyo3(signature = (solver, problem, manifold, initial_point, stopping=None, preconditioner=None))]
-pub fn solve<'py>(
-	py: Python<'py>,
+pub fn solve(
+	py: Python<'_>,
 	solver: &mut PySolver,
 	problem: &PyProblem,
 	manifold: &PyManifold,
-	initial_point: PyReadonlyArrayDyn<'py, f64>,
+	initial_point: PyReadonlyArrayDyn<'_, f64>,
 	stopping: Option<&PyStoppingCriterion>,
 	preconditioner: Option<&mut PyPreconditioner>,
 ) -> PyResult<PySolverResult> {
-	let stop = stopping.map(|s| s.inner.clone()).unwrap_or_default();
-
-	let mut default_pre;
-	let pre: &mut DynPreconditioner = match preconditioner {
-		Some(py_pre) => &mut py_pre.inner,
-		None => {
-			default_pre = DynPreconditioner::default();
-			&mut default_pre
-		}
-	};
-
-	let kind = manifold.inner.point_kind();
-
-	match kind {
-		PointKind::Vector => {
-			let ndim = initial_point.shape().len();
-			if ndim != 1 {
-				return Err(pyo3::exceptions::PyValueError::new_err(format!(
-					"Expected 1D array for vector manifold, got {ndim}D"
-				)));
-			}
-			let flat = initial_point
-				.as_slice()
-				.map_err(|_| pyo3::exceptions::PyValueError::new_err("Array must be contiguous"))?;
-			let point = <Vec64 as riemannopt_core::linalg::VectorOps<f64>>::from_slice(flat);
-
-			let vec_problem = match &problem.inner {
-				DynProblem::Vec(p) => p,
-				DynProblem::Mat(_) => {
-					return Err(pyo3::exceptions::PyValueError::new_err(
-						"Matrix problem cannot be used with a vector manifold",
-					));
-				}
-			};
-
-			let result = py.detach(|| {
-				with_solver!(&mut solver.inner, |s| {
-					solve_vec(s, &manifold.inner, vec_problem, &point, pre, &stop)
-				})
-			});
-
-			Ok(result)
-		}
-		PointKind::Matrix => {
-			let shape = initial_point.shape();
-			if shape.len() != 2 {
-				return Err(pyo3::exceptions::PyValueError::new_err(format!(
-					"Expected 2D array for matrix manifold, got {}D",
-					shape.len()
-				)));
-			}
-			let nrows = shape[0];
-			let ncols = shape[1];
-			let arr = initial_point.as_array();
-			let point = <Mat64 as riemannopt_core::linalg::MatrixOps<f64>>::from_fn(
-				nrows,
-				ncols,
-				|i, j| arr[[i, j]],
-			);
-
-			let mat_problem = match &problem.inner {
-				DynProblem::Mat(p) => p,
-				DynProblem::Vec(_) => {
-					return Err(pyo3::exceptions::PyValueError::new_err(
-						"Vector problem cannot be used with a matrix manifold",
-					));
-				}
-			};
-
-			let result = py.detach(|| {
-				with_solver!(&mut solver.inner, |s| {
-					solve_mat(s, &manifold.inner, mat_problem, &point, pre, &stop)
-				})
-			});
-
-			Ok(result)
-		}
+	let shape = manifold.inner.point_shape();
+	let given = Shape::of_array(initial_point.shape());
+	if given != Some(shape) {
+		return Err(value_error(format!(
+			"initial_point has shape {}, but the points of {} have shape {shape}",
+			given.map_or_else(|| format!("{:?}", initial_point.shape()), |g| g.to_string()),
+			manifold.description,
+		)));
 	}
+	if !problem.domain.contains(shape) {
+		return Err(value_error(format!(
+			"{} is defined on {}, but the points of {} have shape {shape}",
+			problem.description(),
+			problem.domain,
+			manifold.description,
+		)));
+	}
+	let mut identity = DynPreconditioner::default();
+	let pre = match preconditioner {
+		Some(pre) => {
+			pre.check_shape(shape)?;
+			&mut pre.inner
+		}
+		None => &mut identity,
+	};
+	let stop = stopping.map(|s| s.inner.clone()).unwrap_or_default();
+	let solver = &mut solver.inner;
+
+	// Runs every problem of the enum `$problems` on the manifold `$m`.
+	macro_rules! run {
+		($m:expr, $problem:expr, $problems:ident, $result:path, [$($variant:ident),+]) => {{
+			let point = $m.point_from_numpy(&initial_point)?;
+			py.detach(|| {
+				with_solver!(solver, |s| {
+					with_preconditioner!(pre, $m, |p| match $problem {
+						$($problems::$variant(prob) => $result(s.solve(prob, $m, &point, p, &stop)),)+
+					})
+				})
+			})
+		}};
+	}
+	macro_rules! vector {
+		($m:expr, $problem:expr) => {
+			run!(
+				$m,
+				$problem,
+				DynVecProblem,
+				PySolverResult::from_vector,
+				[AutoDiff, Rayleigh, Quadratic, Rosenbrock]
+			)
+		};
+	}
+	macro_rules! matrix {
+		($m:expr, $problem:expr) => {
+			run!(
+				$m,
+				$problem,
+				DynMatProblem,
+				PySolverResult::from_matrix,
+				[AutoDiff, Brockett, Procrustes]
+			)
+		};
+	}
+
+	let result = match (&manifold.inner, &problem.inner) {
+		(DynManifold::Euclidean(m), DynProblem::Vec(prob)) => vector!(m, prob),
+		(DynManifold::Sphere(m), DynProblem::Vec(prob)) => vector!(m, prob),
+		(DynManifold::Hyperbolic(m), DynProblem::Vec(prob)) => vector!(m, prob),
+		(DynManifold::Stiefel(m), DynProblem::Mat(prob)) => matrix!(m, prob),
+		(DynManifold::Grassmann(m), DynProblem::Mat(prob)) => matrix!(m, prob),
+		(DynManifold::SPD(m), DynProblem::Mat(prob)) => matrix!(m, prob),
+		(DynManifold::Oblique(m), DynProblem::Mat(prob)) => matrix!(m, prob),
+		_ => unreachable!("the domain of a problem only contains points of its kind"),
+	};
+	Ok(result)
 }

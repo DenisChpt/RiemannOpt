@@ -10,6 +10,10 @@ description = "Python bindings for RiemannOpt"
 [lib]
 name = "riemannopt"
 crate-type = ["cdylib"]
+# Tested from Python (`pytest`): a Rust test harness would have to link
+# against libpython.
+test = false
+doctest = false
 
 [dependencies]
 riemannopt-core = { path = "../riemannopt-core", features = ["faer-backend"] }

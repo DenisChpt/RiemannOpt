@@ -1,7 +1,7 @@
-"""RiemannOpt — High-performance Riemannian optimization."""
+"""RiemannOpt: Riemannian optimization in Rust."""
 
 from riemannopt._native import (
-    # Manifold
+    # Manifolds
     Manifold,
     sphere,
     stiefel,
@@ -10,32 +10,35 @@ from riemannopt._native import (
     spd,
     hyperbolic,
     oblique,
-    # Solvers (factory functions returning Solver)
+    # Solvers
     Solver,
     sgd as SGD,
     adam as Adam,
     lbfgs as LBFGS,
     cg as CG,
     trust_region as TrustRegion,
-    # AutoDiff
+    # Automatic differentiation
     AdSession,
     ScalarVar,
     VectorVar,
     MatrixVar,
-    # Problem
+    # Problems
     Problem,
     rayleigh_quotient,
     quadratic_cost,
     rosenbrock,
     brockett_cost,
     procrustes,
-    # Preconditioner
+    # Preconditioners
     Preconditioner,
-    # Result + Stopping
+    # Results and stopping criteria
     SolverResult,
     StoppingCriterion,
-    # Top-level
+    # Solving
     solve,
+    # Threading
+    disable_parallelism,
+    enable_parallelism,
 )
 
 __all__ = [
@@ -47,4 +50,5 @@ __all__ = [
     "brockett_cost", "procrustes", "Preconditioner",
     "SolverResult", "StoppingCriterion",
     "solve",
+    "disable_parallelism", "enable_parallelism",
 ]
