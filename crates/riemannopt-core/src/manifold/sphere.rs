@@ -1,80 +1,37 @@
-//! # Unit Sphere Manifold S^{n-1}
+//! # Unit sphere S^{n-1}
 //!
-//! The unit sphere S^{n-1} = {x ∈ ℝⁿ : ‖x‖₂ = 1} is the set of all unit vectors
-//! in n-dimensional Euclidean space. It serves as a fundamental example in Riemannian
-//! geometry and appears ubiquitously in optimization problems involving directional data.
+//! S^{n-1} = {x ∈ ℝⁿ : ‖x‖₂ = 1}, a Riemannian submanifold of ℝⁿ.
 //!
-//! ## Mathematical Definition
+//! | Object | Formula |
+//! |---|---|
+//! | Tangent space | T_x S^{n-1} = {v : xᵀv = 0} |
+//! | Projection | P_x(v) = v − (xᵀv) x |
+//! | Metric | ⟨u, v⟩_x = uᵀv |
+//! | Retraction (metric projection) | R_x(v) = (x + v) / ‖x + v‖ |
+//! | Inverse retraction | R⁻¹_x(y) = y / (xᵀy) − x, for xᵀy > 0 |
+//! | Exponential map | Exp_x(v) = cos(‖v‖) x + sin(‖v‖) v/‖v‖ |
+//! | Logarithm | Log_x(y) = θ/sin θ · (y − (xᵀy) x), θ = d(x, y) |
+//! | Parallel transport (along the geodesic) | Γ_{x→y}(v) = v − (yᵀv)/(1 + xᵀy) · (x + y) |
+//! | Distance | d(x, y) = 2·atan2(‖x − y‖, ‖x + y‖) |
+//! | Hessian | Hess f(x)[ξ] = P_x(∇²f(x)[ξ]) − (xᵀ∇f(x)) ξ |
 //!
-//! The unit sphere is formally defined as:
-//! ```text
-//! S^{n-1} = {x ∈ ℝⁿ : x^T x = 1}
-//! ```
-//!
-//! It forms a compact, connected (n-1)-dimensional Riemannian submanifold of ℝⁿ.
-//!
-//! ## Geometric Structure
-//!
-//! ### Tangent Space
-//! ```text
-//! T_x S^{n-1} = {v ∈ ℝⁿ : x^T v = 0}
-//! ```
-//!
-//! ### Riemannian Metric
-//! The induced metric from the Euclidean ambient space:
-//! ```text
-//! g_x(u, v) = u^T v
-//! ```
-//!
-//! ### Retraction (projection)
-//! ```text
-//! R_x(v) = (x + v) / ‖x + v‖
-//! ```
-//!
-//! ### Exponential Map
-//! ```text
-//! exp_x(v) = cos(‖v‖)x + sin(‖v‖)(v/‖v‖)
-//! ```
-//!
-//! ### Logarithmic Map
-//! ```text
-//! log_x(y) = (θ/sin θ)(y − (x^T y)x),  θ = arccos(x^T y)
-//! ```
-//!
-//! ### Parallel Transport
-//! ```text
-//! Γ_{x→y}(v) = v − ((x+y)^T v / (1 + x^T y))(x + y)
-//! ```
-//!
-//! ## Numerical Considerations
-//!
-//! - Taylor series for small angles (‖v‖ < √ε) to avoid sin(θ)/θ cancellation
-//! - Clamped arccos to handle rounding beyond [-1, 1]
-//! - Near-antipodal guard in parallel transport (denominator 1 + x^T y → 0)
+//! The distance uses `atan2` rather than `arccos(xᵀy)`, whose derivative is
+//! unbounded at 0 and π, so that it stays accurate for close and for nearly
+//! antipodal points.
 
-use crate::{
-	error::{ManifoldError, Result},
-	linalg::{self, LinAlgBackend, VectorOps, VectorView},
-	manifold::Manifold,
-	types::Scalar,
-};
 use num_traits::Float;
-use rand_distr::{Distribution, StandardNormal};
 use std::fmt::{self, Debug};
 use std::marker::PhantomData;
 
-// ════════════════════════════════════════════════════════════════════════════
-//  Sphere struct
-// ════════════════════════════════════════════════════════════════════════════
+use crate::{
+	linalg::{self, LinAlgBackend, VectorOps, VectorView},
+	manifold::{Manifold, utils},
+	types::Scalar,
+};
 
-/// The unit sphere manifold S^{n-1} = {x ∈ ℝⁿ : ‖x‖₂ = 1}.
+/// The unit sphere S^{n-1} = {x ∈ ℝⁿ : ‖x‖₂ = 1}.
 ///
-/// Generic over the scalar type `T` and linear algebra backend `B`.
-///
-/// # Type Parameters
-///
-/// * `T` - The scalar type (f32 or f64)
-/// * `B` - The linear algebra backend (faer, nalgebra, …)
+/// Generic over the scalar type `T` and the linear algebra backend `B`.
 #[derive(Clone)]
 pub struct Sphere<T: Scalar = f64, B: LinAlgBackend<T> = linalg::DefaultBackend> {
 	/// Ambient dimension n.
@@ -89,12 +46,11 @@ impl<T: Scalar, B: LinAlgBackend<T>> Debug for Sphere<T, B> {
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> Sphere<T, B> {
-	/// Creates a new sphere manifold S^{n-1} in ℝⁿ.
+	/// Creates the sphere S^{n-1} ⊂ ℝⁿ.
 	///
 	/// # Panics
 	///
 	/// Panics if `ambient_dim < 2`.
-	#[inline]
 	pub fn new(ambient_dim: usize) -> Self {
 		assert!(ambient_dim >= 2, "Sphere requires ambient dimension ≥ 2");
 		Self {
@@ -104,178 +60,69 @@ impl<T: Scalar, B: LinAlgBackend<T>> Sphere<T, B> {
 	}
 
 	/// Returns the ambient dimension n.
-	#[inline]
-	pub fn ambient_dimension(&self) -> usize {
+	pub const fn ambient_dimension(&self) -> usize {
 		self.ambient_dim
 	}
-
-	/// Returns the intrinsic manifold dimension (n-1).
-	#[inline]
-	pub fn manifold_dimension(&self) -> usize {
-		self.ambient_dim - 1
-	}
 }
-
-// ════════════════════════════════════════════════════════════════════════════
-//  Validation helpers (for tests / debug builds only)
-// ════════════════════════════════════════════════════════════════════════════
 
 impl<T, B> Sphere<T, B>
 where
 	T: Scalar + Float,
 	B: LinAlgBackend<T>,
 {
-	/// Validates that a point lies on the sphere.
+	/// Exponential map: `result ← Exp_x(v)`.
 	///
-	/// Intended for tests and `debug_assert!`. Not called in hot paths.
-	pub fn check_point(&self, x: &B::Vector) -> Result<()> {
-		if VectorView::len(x) != self.ambient_dim {
-			return Err(ManifoldError::dimension_mismatch(
-				self.ambient_dim,
-				VectorView::len(x),
-			));
-		}
-		let norm = x.norm();
-		let deviation = <T as Float>::abs(norm - T::one());
-		// Adaptive: c · n · ε
-		let tol = <T as Scalar>::from_f64(32.0)
-			* T::EPSILON
-			* <T as Scalar>::from_f64(self.ambient_dim as f64);
-		if deviation > tol {
-			return Err(ManifoldError::invalid_point(format!(
-				"Point not on sphere: ‖x‖ = {:.6} (deviation: {}, tol: {})",
-				norm, deviation, tol,
-			)));
-		}
-		Ok(())
-	}
-
-	/// Validates that a vector lies in the tangent space at x.
-	pub fn check_tangent(&self, x: &B::Vector, v: &B::Vector) -> Result<()> {
-		self.check_point(x)?;
-		if VectorView::len(v) != self.ambient_dim {
-			return Err(ManifoldError::dimension_mismatch(
-				self.ambient_dim,
-				VectorView::len(v),
-			));
-		}
-		let inner = <T as Float>::abs(x.dot(v));
-		let v_norm = v.norm();
-		if v_norm < <T as Scalar>::from_f64(100.0) * <T as Float>::sqrt(T::EPSILON) {
-			return Ok(()); // too small to validate
-		}
-		let tol = <T as Scalar>::from_f64(1e-3) * v_norm;
-		if inner > tol {
-			return Err(ManifoldError::invalid_tangent(format!(
-				"Not in tangent space: |x^T v| = {} (‖v‖ = {}, tol: {})",
-				inner, v_norm, tol,
-			)));
-		}
-		Ok(())
-	}
-
-	/// Computes the exponential map exp_x(v) → result.
-	///
-	/// Uses Taylor series for small ‖v‖ to avoid sin(θ)/θ cancellation.
-	///
-	/// # Formula
-	///
-	/// - If ‖v‖ < threshold: result ≈ x(1 − ‖v‖²/2) + v(1 − ‖v‖²/6)
-	/// - Otherwise: result = cos(‖v‖)x + (sin(‖v‖)/‖v‖)v
-	#[inline]
+	/// Below `SMALL_ANGLE_THRESHOLD` the Taylor expansions
+	/// cos t ≈ 1 − t²/2 and sin t / t ≈ 1 − t²/6 avoid the cancellation in
+	/// sin(t)/t.
 	pub fn exp_map(&self, x: &B::Vector, v: &B::Vector, result: &mut B::Vector) {
 		let t = v.norm();
-		let threshold = T::SMALL_ANGLE_THRESHOLD;
-
-		if t < threshold {
-			let t_sq = t * t;
-			let half = <T as Scalar>::from_f64(0.5);
-			let sixth = <T as Scalar>::from_f64(1.0 / 6.0);
-
-			// result = (1 − t²/2) · x + (1 − t²/6) · v
-			result.copy_from(x);
-			result.scale_mut(T::one() - half * t_sq);
-			result.axpy(T::one() - sixth * t_sq, v, T::one());
+		let (cos_t, sinc_t) = if t < T::SMALL_ANGLE_THRESHOLD {
+			let t2 = t * t;
+			(
+				T::one() - <T as Scalar>::from_f64(0.5) * t2,
+				T::one() - t2 / <T as Scalar>::from_f64(6.0),
+			)
 		} else {
-			let cos_t = <T as Float>::cos(t);
-			let sinc_t = <T as Float>::sin(t) / t;
-
-			// result = cos(t) · x + sinc(t) · v
-			result.copy_from(x);
-			result.scale_mut(cos_t);
-			result.axpy(sinc_t, v, T::one());
-		}
+			(Float::cos(t), Float::sin(t) / t)
+		};
+		result.copy_from(x);
+		result.scale_mut(cos_t);
+		result.axpy(sinc_t, v, T::one());
 	}
 
-	/// Computes the logarithmic map log_x(y) → result.
+	/// Logarithmic map: `result ← Log_x(y)`.
 	///
-	/// Uses `atan2` for angle computation (stable over all of [0, π])
-	/// and Taylor series for the θ/sin(θ) scaling near θ ≈ 0.
-	///
-	/// # Formula
-	///
-	/// δ = y − (x^T y)x  (exactly tangent to x)
-	/// θ = 2·atan2(‖x−y‖, ‖x+y‖)
-	/// - If θ < threshold: result ≈ (1 + θ²/6) · δ
-	/// - Otherwise: result = (θ / sin θ) · δ
-	///
-	/// Sets result to zero if x ≈ y. Panics (debug) if x ≈ −y.
-	#[inline]
+	/// Defined for y ≠ −x. The direction y − (xᵀy) x is tangent by
+	/// construction, and θ/sin θ is evaluated by its Taylor expansion
+	/// 1 + θ²/6 for small θ.
 	pub fn log_map(&self, x: &B::Vector, y: &B::Vector, result: &mut B::Vector) {
-		let xy_inner = x.dot(y);
-		let two = <T as Scalar>::from_f64(2.0);
-		let threshold = T::SMALL_ANGLE_THRESHOLD;
-
-		// θ via atan2 — stable on the full [0, π] range
-		let norm_diff = Float::sqrt(Float::max(T::zero(), (T::one() - xy_inner) * two));
-		let norm_sum = Float::sqrt(Float::max(T::zero(), (T::one() + xy_inner) * two));
-		let theta = two * Float::atan2(norm_diff, norm_sum);
-
-		// Same point → zero tangent
-		if theta < threshold {
-			result.fill(T::zero());
-			return;
-		}
-
-		// Antipodal → undefined
+		let theta = self.geodesic_distance(x, y);
 		debug_assert!(
-			Float::abs(theta - <T as Scalar>::from_f64(std::f64::consts::PI)) >= threshold,
-			"log_map: antipodal points (θ ≈ π)"
+			Float::abs(theta - T::PI) > T::SMALL_ANGLE_THRESHOLD,
+			"log_map: antipodal points have no unique logarithm"
 		);
-
-		// δ = y − (x^T y)x  (exactly tangent)
-		result.copy_from(y);
-		result.axpy(-xy_inner, x, T::one());
-
-		// Scale δ by θ/sin(θ), with Taylor fallback for tiny θ
-		// (the branch above already handled θ < threshold → zero,
-		//  so here threshold ≤ θ < π; Taylor kept for clarity)
-		let sixth = <T as Scalar>::from_f64(1.0 / 6.0);
-		let scale = if theta < <T as Scalar>::from_f64(1e-4) {
-			T::one() + theta * theta * sixth
+		let scale = if theta < T::SMALL_ANGLE_THRESHOLD {
+			T::one() + theta * theta / <T as Scalar>::from_f64(6.0)
 		} else {
 			theta / Float::sin(theta)
 		};
+		result.copy_from(y);
+		result.axpy(-x.dot(y), x, T::one());
 		result.scale_mut(scale);
 	}
 
-	/// Geodesic distance d(x, y) = 2·atan2(‖x−y‖, ‖x+y‖).
+	/// Geodesic distance d(x, y) = 2·atan2(‖x − y‖, ‖x + y‖) ∈ [0, π].
 	///
-	/// Computed from a single dot product (no allocation).
-	/// Stable over the full [0, π] range, unlike arccos.
-	#[inline]
+	/// ‖x ∓ y‖² = 2(1 ∓ xᵀy) for unit vectors, so a single dot product suffices.
 	pub fn geodesic_distance(&self, x: &B::Vector, y: &B::Vector) -> T {
-		let dot = x.dot(y);
 		let two = <T as Scalar>::from_f64(2.0);
-		let norm_diff = Float::sqrt(Float::max(T::zero(), (T::one() - dot) * two));
-		let norm_sum = Float::sqrt(Float::max(T::zero(), (T::one() + dot) * two));
+		let dot = x.dot(y);
+		let norm_diff = Float::sqrt(Float::max(T::zero(), two * (T::one() - dot)));
+		let norm_sum = Float::sqrt(Float::max(T::zero(), two * (T::one() + dot)));
 		two * Float::atan2(norm_diff, norm_sum)
 	}
 }
-
-// ════════════════════════════════════════════════════════════════════════════
-//  Manifold trait implementation — hot path, zero alloc, no Result
-// ════════════════════════════════════════════════════════════════════════════
 
 impl<T, B> Manifold<T> for Sphere<T, B>
 where
@@ -289,46 +136,40 @@ where
 	#[inline]
 	fn create_workspace(&self, _proto_point: &Self::Point) -> Self::Workspace {}
 
-	#[inline]
 	fn name(&self) -> &str {
 		"Sphere"
 	}
 
-	#[inline]
 	fn dimension(&self) -> usize {
 		self.ambient_dim - 1
 	}
 
-	#[inline]
 	fn is_point_on_manifold(&self, point: &Self::Point, tol: T) -> bool {
 		VectorView::len(point) == self.ambient_dim
-			&& <T as Float>::abs(point.norm_squared() - T::one()) <= tol
+			&& Float::abs(point.norm_squared() - T::one()) <= tol
 	}
 
-	#[inline]
 	fn is_vector_in_tangent_space(
 		&self,
 		point: &Self::Point,
 		vector: &Self::TangentVector,
 		tol: T,
 	) -> bool {
-		VectorView::len(vector) == self.ambient_dim && <T as Float>::abs(point.dot(vector)) <= tol
+		VectorView::len(vector) == self.ambient_dim && Float::abs(point.dot(vector)) <= tol
 	}
 
-	#[inline]
+	/// Closest point x / ‖x‖; the (non-unique) projection of 0 is e₁.
 	fn project_point(&self, point: &Self::Point, result: &mut Self::Point) {
 		let norm = point.norm();
 		if norm > T::EPSILON {
 			result.copy_from(point);
 			result.div_scalar_mut(norm);
 		} else {
-			// Near-zero → canonical e₁
 			result.fill(T::zero());
 			*result.get_mut(0) = T::one();
 		}
 	}
 
-	/// P_x(v) = v − ⟨x, v⟩ x
 	#[inline]
 	fn project_tangent(
 		&self,
@@ -337,16 +178,10 @@ where
 		result: &mut Self::TangentVector,
 		_ws: &mut (),
 	) {
-		debug_assert!(
-			self.is_point_on_manifold(point, T::MANIFOLD_TOLERANCE),
-			"project_tangent: point not on sphere"
-		);
-		let inner = point.dot(vector);
 		result.copy_from(vector);
-		result.axpy(-inner, point, T::one());
+		result.axpy(-point.dot(vector), point, T::one());
 	}
 
-	/// ⟨u, v⟩_x = u^T v  (inherited Euclidean metric)
 	#[inline]
 	fn inner_product(
 		&self,
@@ -358,13 +193,14 @@ where
 		u.dot(v)
 	}
 
-	/// ‖v‖_x = ‖v‖₂  (Euclidean norm, avoids sqrt(dot) overhead of default)
 	#[inline]
 	fn norm(&self, _point: &Self::Point, vector: &Self::TangentVector, _ws: &mut ()) -> T {
 		vector.norm()
 	}
 
-	/// Projection retraction: R_x(v) = (x + v) / ‖x + v‖
+	/// Metric projection retraction R_x(v) = (x + v) / ‖x + v‖ (second order).
+	///
+	/// ‖x + v‖ ≥ xᵀ(x + v) = 1 for tangent v, so the division is safe.
 	#[inline]
 	fn retract(
 		&self,
@@ -376,11 +212,13 @@ where
 		result.copy_from(point);
 		result.add_assign(tangent);
 		let norm = result.norm();
-		debug_assert!(norm > T::EPSILON, "retract: zero norm after step");
 		result.div_scalar_mut(norm);
 	}
 
-	/// Inverse retraction via logarithmic map.
+	/// Exact inverse of [`retract`](Self::retract): y = (x + v)/‖x + v‖ with
+	/// xᵀv = 0 gives xᵀy = 1/‖x + v‖, hence v = y / (xᵀy) − x.
+	///
+	/// Defined on the open hemisphere xᵀy > 0, the image of the retraction.
 	#[inline]
 	fn inverse_retract(
 		&self,
@@ -389,24 +227,29 @@ where
 		result: &mut Self::TangentVector,
 		_ws: &mut (),
 	) {
-		self.log_map(point, other, result);
+		let cos = point.dot(other);
+		debug_assert!(
+			cos > T::zero(),
+			"inverse_retract: xᵀy ≤ 0 is outside the image of R_x"
+		);
+		result.copy_from(other);
+		result.div_scalar_mut(cos);
+		result.sub_assign(point);
 	}
 
-	/// grad f = P_x(∇f) = ∇f − ⟨x, ∇f⟩ x
 	#[inline]
 	fn euclidean_to_riemannian_gradient(
 		&self,
 		point: &Self::Point,
 		euclidean_grad: &Self::TangentVector,
 		result: &mut Self::TangentVector,
-		_ws: &mut (),
+		ws: &mut (),
 	) {
-		let inner = point.dot(euclidean_grad);
-		result.copy_from(euclidean_grad);
-		result.axpy(-inner, point, T::one());
+		self.project_tangent(point, euclidean_grad, result, ws);
 	}
 
-	/// Hess f[ξ] = P_x(∇²f[ξ]) − ⟨x, ∇f⟩ ξ   (Weingarten correction)
+	/// Hess f(x)[ξ] = P_x(∇²f(x)[ξ]) − (xᵀ∇f(x)) ξ: the second term is the
+	/// Weingarten map of the sphere applied to the normal part of ∇f.
 	#[inline]
 	fn euclidean_to_riemannian_hessian(
 		&self,
@@ -415,21 +258,18 @@ where
 		euclidean_hvp: &Self::TangentVector,
 		tangent_vector: &Self::TangentVector,
 		result: &mut Self::TangentVector,
-		_ws: &mut (),
+		ws: &mut (),
 	) {
-		// Step 1: result = P_x(ehvp) = ehvp − ⟨x, ehvp⟩ x
-		let inner_hvp = point.dot(euclidean_hvp);
-		result.copy_from(euclidean_hvp);
-		result.axpy(-inner_hvp, point, T::one());
-
-		// Step 2: result −= ⟨x, egrad⟩ · ξ
-		let inner_grad = point.dot(euclidean_grad);
-		result.axpy(-inner_grad, tangent_vector, T::one());
+		self.project_tangent(point, euclidean_hvp, result, ws);
+		result.axpy(-point.dot(euclidean_grad), tangent_vector, T::one());
 	}
 
-	/// Exact parallel transport: Γ_{x→y}(v) = v − ((x+y)^T v / (1 + x^T y))(x + y)
+	/// Parallel transport along the minimising geodesic from x to y:
 	///
-	/// Falls back to copy when x ≈ y. Uses `debug_assert` for near-antipodal.
+	/// Γ_{x→y}(v) = v − (yᵀv)/(1 + xᵀy) · (x + y)
+	///
+	/// (using xᵀv = 0). The formula is well conditioned for close points,
+	/// where the denominator tends to 2; it is undefined for y = −x.
 	#[inline]
 	fn parallel_transport(
 		&self,
@@ -439,45 +279,29 @@ where
 		result: &mut Self::TangentVector,
 		_ws: &mut (),
 	) {
-		let from_to_inner = from.dot(to);
-		let threshold = T::SMALL_ANGLE_THRESHOLD;
-
-		// Same point → identity transport
-		if <T as Float>::abs(from_to_inner - T::one()) < threshold {
-			result.copy_from(vector);
-			return;
-		}
-
-		let denom = T::one() + from_to_inner;
+		let denom = T::one() + from.dot(to);
 		debug_assert!(
-			denom > <T as Scalar>::from_f64(10.0) * <T as Float>::sqrt(T::EPSILON),
-			"parallel_transport: near-antipodal points (1 + x^T y = {})",
-			denom
+			denom > T::SMALL_ANGLE_THRESHOLD,
+			"parallel_transport: antipodal points (1 + xᵀy = {denom:?})"
 		);
-
-		// (from + to)^T v = from^T v + to^T v  (no allocation for the sum)
-		let w_dot_v = from.dot(vector) + to.dot(vector);
-		let scale = w_dot_v / denom;
-
-		// result = v − scale·from − scale·to
+		// yᵀv equals (x + y)ᵀv for tangent v, but with yᵀv the result is
+		// exactly orthogonal to y even when v carries a rounding-level
+		// normal component: yᵀΓ(v) = yᵀv − yᵀv (1 + xᵀy)/(1 + xᵀy) = 0.
+		let scale = to.dot(vector) / denom;
 		result.copy_from(vector);
 		result.axpy(-scale, from, T::one());
 		result.axpy(-scale, to, T::one());
 	}
 
+	/// Uniform point: a normalised standard Gaussian vector.
 	fn random_point<R: rand::Rng + ?Sized>(&self, rng: &mut R, result: &mut Self::Point) {
-		let normal = StandardNormal;
-
-		for i in 0..self.ambient_dim {
-			*result.get_mut(i) = <T as Scalar>::from_f64(normal.sample(rng));
-		}
-		let norm = result.norm();
-		if norm > T::zero() {
-			result.div_scalar_mut(norm);
-		} else {
-			// Extremely rare — set to e₁
-			result.fill(T::zero());
-			*result.get_mut(0) = T::one();
+		loop {
+			utils::fill_normal_vector(result, rng);
+			let norm = result.norm();
+			if norm > T::EPSILON {
+				result.div_scalar_mut(norm);
+				return;
+			}
 		}
 	}
 
@@ -487,37 +311,21 @@ where
 		rng: &mut R,
 		result: &mut Self::TangentVector,
 	) {
-		let normal = StandardNormal;
-
-		for i in 0..self.ambient_dim {
-			*result.get_mut(i) = <T as Scalar>::from_f64(normal.sample(rng));
-		}
-
-		// Project to tangent space: v ← v − ⟨x, v⟩ x
-		let inner = point.dot(result);
-		result.axpy(-inner, point, T::one());
-
-		// Normalize
-		let norm = result.norm();
-		if norm > T::zero() {
-			result.div_scalar_mut(norm);
+		loop {
+			utils::fill_normal_vector(result, rng);
+			result.axpy(-point.dot(result), point, T::one());
+			let norm = result.norm();
+			if norm > T::EPSILON {
+				result.div_scalar_mut(norm);
+				return;
+			}
 		}
 	}
 
-	/// d(x, y) = arccos(x^T y)
 	#[inline]
 	fn distance(&self, x: &Self::Point, y: &Self::Point) -> T {
 		self.geodesic_distance(x, y)
 	}
-
-	#[inline]
-	fn has_exact_exp_log(&self) -> bool {
-		true
-	}
-
-	// ════════════════════════════════════════════════════════════════════════
-	// Vector ops — pure algebra, no geometry
-	// ════════════════════════════════════════════════════════════════════════
 
 	#[inline]
 	fn scale_tangent(&self, scalar: T, v: &mut Self::TangentVector) {
@@ -534,12 +342,10 @@ where
 		y.axpy(alpha, x, T::one());
 	}
 
-	#[inline]
 	fn allocate_point(&self) -> Self::Point {
 		VectorOps::zeros(self.ambient_dim)
 	}
 
-	#[inline]
 	fn allocate_tangent(&self) -> Self::TangentVector {
 		VectorOps::zeros(self.ambient_dim)
 	}

@@ -158,7 +158,6 @@ fn logistic_regression() {
 // ── Sphere ──────────────────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "Sphere::parallel_transport returns the untransported vector for angles below ~4.5e-3 rad"]
 fn rayleigh_quotient() {
 	check_problem(
 		&Sphere::<f64, B>::new(6),
@@ -168,7 +167,6 @@ fn rayleigh_quotient() {
 }
 
 #[test]
-#[ignore = "Sphere::parallel_transport returns the untransported vector for angles below ~4.5e-3 rad"]
 fn quadratic_cost_on_sphere() {
 	check_problem(
 		&Sphere::<f64, B>::new(5),
@@ -178,7 +176,6 @@ fn quadratic_cost_on_sphere() {
 }
 
 #[test]
-#[ignore = "Sphere::parallel_transport returns the untransported vector for angles below ~4.5e-3 rad"]
 fn max_cut_sphere() {
 	check_problem(
 		&Sphere::<f64, B>::new(6),
@@ -192,7 +189,7 @@ fn spherical_kmeans() {
 	check_problem(
 		&Sphere::<f64, B>::new(4),
 		|rng| SphericalKMeans::<f64, B>::from_data_sum(random_vector(rng, 4)),
-		false,
+		true,
 	);
 }
 
