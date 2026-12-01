@@ -25,7 +25,7 @@ use crate::problem::PyProblem;
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(0);
 
 /// A scalar node of an `AdSession` graph.
-#[pyclass(name = "ScalarVar", frozen, from_py_object)]
+#[pyclass(name = "ScalarVar", module = "riemannopt", frozen, from_py_object)]
 #[derive(Clone, Copy)]
 pub struct ScalarVar {
 	session: u64,
@@ -33,7 +33,7 @@ pub struct ScalarVar {
 }
 
 /// A vector node of an `AdSession` graph.
-#[pyclass(name = "VectorVar", frozen, from_py_object)]
+#[pyclass(name = "VectorVar", module = "riemannopt", frozen, from_py_object)]
 #[derive(Clone, Copy)]
 pub struct VectorVar {
 	session: u64,
@@ -42,7 +42,7 @@ pub struct VectorVar {
 }
 
 /// A matrix node of an `AdSession` graph.
-#[pyclass(name = "MatrixVar", frozen, from_py_object)]
+#[pyclass(name = "MatrixVar", module = "riemannopt", frozen, from_py_object)]
 #[derive(Clone, Copy)]
 pub struct MatrixVar {
 	session: u64,
@@ -371,7 +371,7 @@ impl Graph {
 /// Create one input with ``input_vector`` or ``input_matrix``, combine it
 /// with constants, then pass the scalar loss to ``build_vector_problem`` or
 /// ``build_matrix_problem``. Shapes are checked as operations are recorded.
-#[pyclass(name = "AdSession")]
+#[pyclass(name = "AdSession", module = "riemannopt")]
 pub struct PyAdSession {
 	id: u64,
 	graph: Graph,

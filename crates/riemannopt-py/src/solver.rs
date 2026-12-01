@@ -6,7 +6,7 @@ use riemannopt_core::solver::{
 	TrustRegionConfig,
 };
 
-use crate::convert::value_error;
+use crate::convert::{float_repr, optional_float_repr, value_error};
 
 // ════════════════════════════════════════════════════════════════════════
 //  Dynamic solver enum
@@ -44,9 +44,18 @@ pub(crate) use with_solver;
 
 /// An optimisation algorithm, created by `SGD`, `Adam`, `LBFGS`, `CG` or
 /// `TrustRegion` and passed to `solve`.
-#[pyclass(name = "Solver")]
+#[pyclass(name = "Solver", module = "riemannopt")]
 pub struct PySolver {
 	pub(crate) inner: DynSolver,
+	/// The call that created the solver, all its arguments included.
+	description: String,
+}
+
+#[pymethods]
+impl PySolver {
+	fn __repr__(&self) -> &str {
+		&self.description
+	}
 }
 
 // ════════════════════════════════════════════════════════════════════════
@@ -78,6 +87,7 @@ fn unit_interval(name: &str, value: f64) -> PyResult<f64> {
 #[pyfunction]
 #[pyo3(signature = (learning_rate=0.01, momentum=0.0, nesterov=false, gradient_clip=None))]
 pub fn sgd(
+	py: Python<'_>,
 	learning_rate: f64,
 	momentum: f64,
 	nesterov: bool,
@@ -97,15 +107,29 @@ pub fn sgd(
 	if let Some(clip) = gradient_clip {
 		config = config.with_gradient_clip(positive("gradient_clip", clip)?);
 	}
+	let description = format!(
+		"SGD(learning_rate={}, momentum={}, nesterov={}, gradient_clip={})",
+		float_repr(py, learning_rate)?,
+		float_repr(py, momentum)?,
+		if nesterov { "True" } else { "False" },
+		optional_float_repr(py, gradient_clip)?,
+	);
 	Ok(PySolver {
 		inner: DynSolver::Sgd(SGD::new(config)),
+		description,
 	})
 }
 
 /// Riemannian Adam (Bécigneul & Ganea, 2019).
 #[pyfunction]
 #[pyo3(signature = (learning_rate=0.001, beta1=0.9, beta2=0.999, epsilon=1e-8))]
-pub fn adam(learning_rate: f64, beta1: f64, beta2: f64, epsilon: f64) -> PyResult<PySolver> {
+pub fn adam(
+	py: Python<'_>,
+	learning_rate: f64,
+	beta1: f64,
+	beta2: f64,
+	epsilon: f64,
+) -> PyResult<PySolver> {
 	let config = AdamConfig {
 		learning_rate: positive("learning_rate", learning_rate)?,
 		beta1: unit_interval("beta1", beta1)?,
@@ -114,8 +138,16 @@ pub fn adam(learning_rate: f64, beta1: f64, beta2: f64, epsilon: f64) -> PyResul
 		use_amsgrad: false,
 		gradient_clip: None,
 	};
+	let description = format!(
+		"Adam(learning_rate={}, beta1={}, beta2={}, epsilon={})",
+		float_repr(py, learning_rate)?,
+		float_repr(py, beta1)?,
+		float_repr(py, beta2)?,
+		float_repr(py, epsilon)?,
+	);
 	Ok(PySolver {
 		inner: DynSolver::Adam(Adam::new(config)),
+		description,
 	})
 }
 
@@ -132,6 +164,7 @@ pub fn lbfgs(memory: usize) -> PyResult<PySolver> {
 			memory_size: memory,
 			..LBFGSConfig::default()
 		})),
+		description: format!("LBFGS(memory={memory})"),
 	})
 }
 
@@ -140,6 +173,7 @@ pub fn lbfgs(memory: usize) -> PyResult<PySolver> {
 pub fn cg() -> PySolver {
 	PySolver {
 		inner: DynSolver::CG(ConjugateGradient::new(CGConfig::default())),
+		description: "CG()".to_owned(),
 	}
 }
 
@@ -149,5 +183,6 @@ pub fn cg() -> PySolver {
 pub fn trust_region() -> PySolver {
 	PySolver {
 		inner: DynSolver::TrustRegion(TrustRegion::new(TrustRegionConfig::default())),
+		description: "TrustRegion()".to_owned(),
 	}
 }

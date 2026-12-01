@@ -75,7 +75,7 @@ impl fmt::Display for Domain {
 
 /// A cost function to minimise, created by a problem factory or by
 /// `AdSession.build_vector_problem` / `build_matrix_problem`.
-#[pyclass(name = "Problem", frozen)]
+#[pyclass(name = "Problem", module = "riemannopt", frozen)]
 pub struct PyProblem {
 	pub(crate) inner: DynProblem,
 	pub(crate) domain: Domain,

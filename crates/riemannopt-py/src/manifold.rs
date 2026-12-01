@@ -10,7 +10,7 @@ use riemannopt_core::manifold::{
 };
 
 use crate::convert::{
-	B, Shape, T, matrix_from_numpy, matrix_to_numpy, value_error, vector_from_numpy,
+	B, Shape, T, float_repr, matrix_from_numpy, matrix_to_numpy, value_error, vector_from_numpy,
 	vector_to_numpy,
 };
 
@@ -119,7 +119,7 @@ impl DynManifold {
 
 /// A Riemannian manifold, created by `sphere`, `stiefel`, `grassmann`,
 /// `euclidean`, `spd`, `hyperbolic` or `oblique`.
-#[pyclass(name = "Manifold", frozen)]
+#[pyclass(name = "Manifold", module = "riemannopt", frozen)]
 pub struct PyManifold {
 	pub(crate) inner: DynManifold,
 	/// The call that created the manifold, such as `sphere(3)`.
@@ -246,7 +246,7 @@ pub fn spd(n: usize) -> PyResult<PyManifold> {
 /// given negative curvature.
 #[pyfunction]
 #[pyo3(signature = (n, curvature=-1.0), text_signature = "(n, curvature=-1.0)")]
-pub fn hyperbolic(n: usize, curvature: f64) -> PyResult<PyManifold> {
+pub fn hyperbolic(py: Python<'_>, n: usize, curvature: f64) -> PyResult<PyManifold> {
 	if n < 1 {
 		return Err(value_error("hyperbolic(n) needs n ≥ 1, got 0"));
 	}
@@ -257,7 +257,7 @@ pub fn hyperbolic(n: usize, curvature: f64) -> PyResult<PyManifold> {
 	}
 	Ok(manifold(
 		DynManifold::Hyperbolic(Hyperbolic::with_curvature(n, curvature)),
-		format!("hyperbolic({n}, curvature={curvature})"),
+		format!("hyperbolic({n}, curvature={})", float_repr(py, curvature)?),
 	))
 }
 

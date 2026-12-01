@@ -1,7 +1,7 @@
 use pyo3::prelude::*;
 use riemannopt_core::solver::SolverResult;
 
-use crate::convert::{Mat64, Vec64, matrix_to_numpy, vector_to_numpy};
+use crate::convert::{Mat64, Vec64, float_repr, matrix_to_numpy, vector_to_numpy};
 
 /// Internal storage for the solution point.
 pub(crate) enum PointData {
@@ -10,7 +10,7 @@ pub(crate) enum PointData {
 }
 
 /// The outcome of `solve`.
-#[pyclass(name = "SolverResult", frozen)]
+#[pyclass(name = "SolverResult", module = "riemannopt", frozen)]
 pub struct PySolverResult {
 	#[pyo3(get)]
 	pub value: f64,
@@ -72,14 +72,14 @@ impl PySolverResult {
 		}
 	}
 
-	fn __repr__(&self) -> String {
-		format!(
-			"SolverResult(converged={}, value={:.6e}, iterations={}, duration={:.3}s, reason={})",
-			self.converged,
-			self.value,
+	fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+		Ok(format!(
+			"SolverResult(converged={}, value={}, iterations={}, duration={:.3}s, reason={})",
+			if self.converged { "True" } else { "False" },
+			float_repr(py, self.value)?,
 			self.iterations,
 			self.duration_secs,
 			self.termination_reason,
-		)
+		))
 	}
 }

@@ -3,7 +3,7 @@ use std::time::Duration;
 use pyo3::prelude::*;
 use riemannopt_core::solver::StoppingCriterion;
 
-use crate::convert::value_error;
+use crate::convert::{float_repr, optional_float_repr, value_error};
 
 /// When a solver stops: at the first criterion met.
 ///
@@ -19,7 +19,12 @@ use crate::convert::value_error;
 ///     max_function_evaluations: Budget of cost evaluations.
 ///
 /// ``None`` disables a criterion; at least one must remain.
-#[pyclass(name = "StoppingCriterion", frozen, from_py_object)]
+#[pyclass(
+	name = "StoppingCriterion",
+	module = "riemannopt",
+	frozen,
+	from_py_object
+)]
 #[derive(Clone)]
 pub struct PyStoppingCriterion {
 	pub(crate) inner: StoppingCriterion<f64>,
@@ -87,30 +92,36 @@ impl PyStoppingCriterion {
 		Ok(Self { inner })
 	}
 
-	fn __repr__(&self) -> String {
+	/// The call that creates the criterion, its arguments in the order of
+	/// the signature: those enabled by default always, so that `None` shows
+	/// when they are disabled, the others when they are set.
+	fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
 		let c = &self.inner;
-		let mut fields = Vec::new();
-		if let Some(v) = c.max_iterations {
-			fields.push(format!("max_iterations={v}"));
-		}
-		if let Some(v) = c.gradient_tolerance {
-			fields.push(format!("gradient_tolerance={v:e}"));
-		}
-		if let Some(v) = c.function_tolerance {
-			fields.push(format!("function_tolerance={v:e}"));
-		}
-		if let Some(v) = c.step_tolerance {
-			fields.push(format!("step_tolerance={v:e}"));
-		}
-		if let Some(v) = c.max_time {
-			fields.push(format!("max_time_secs={}", v.as_secs_f64()));
+		let mut fields = vec![
+			format!(
+				"max_iterations={}",
+				c.max_iterations
+					.map_or_else(|| "None".to_owned(), |v| v.to_string())
+			),
+			format!(
+				"gradient_tolerance={}",
+				optional_float_repr(py, c.gradient_tolerance)?
+			),
+		];
+		let optional = [
+			("function_tolerance", c.function_tolerance),
+			("max_time_secs", c.max_time.map(|t| t.as_secs_f64())),
+			("target_value", c.target_value),
+			("step_tolerance", c.step_tolerance),
+		];
+		for (name, value) in optional {
+			if let Some(v) = value {
+				fields.push(format!("{name}={}", float_repr(py, v)?));
+			}
 		}
 		if let Some(v) = c.max_function_evaluations {
 			fields.push(format!("max_function_evaluations={v}"));
 		}
-		if let Some(v) = c.target_value {
-			fields.push(format!("target_value={v:e}"));
-		}
-		format!("StoppingCriterion({})", fields.join(", "))
+		Ok(format!("StoppingCriterion({})", fields.join(", ")))
 	}
 }

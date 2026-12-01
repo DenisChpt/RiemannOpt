@@ -13,7 +13,7 @@ use riemannopt_core::preconditioner::{
 	ElementWise, IdentityPreconditioner, JacobiPreconditioner, LbfgsPreconditioner,
 };
 
-use crate::convert::{Shape, value_error};
+use crate::convert::{Shape, float_repr, optional_float_repr, value_error};
 
 #[derive(Debug)]
 pub enum DynPreconditioner {
@@ -74,10 +74,12 @@ pub(crate) use with_preconditioner;
 ///
 /// Created by ``Preconditioner.identity()``, ``Preconditioner.lbfgs()`` or
 /// ``Preconditioner.jacobi(diagonal)``.
-#[pyclass(name = "Preconditioner")]
+#[pyclass(name = "Preconditioner", module = "riemannopt")]
 #[derive(Debug)]
 pub struct PyPreconditioner {
 	pub inner: DynPreconditioner,
+	/// The call that created the preconditioner.
+	description: String,
 }
 
 impl PyPreconditioner {
@@ -98,9 +100,10 @@ impl PyPreconditioner {
 impl PyPreconditioner {
 	/// No preconditioning, the default.
 	#[staticmethod]
-	const fn identity() -> Self {
+	fn identity() -> Self {
 		Self {
 			inner: DynPreconditioner::Identity(IdentityPreconditioner),
+			description: "Preconditioner.identity()".to_owned(),
 		}
 	}
 
@@ -116,7 +119,7 @@ impl PyPreconditioner {
 	///         Shanno–Phua scaling ⟨s, y⟩/⟨y, y⟩ of the newest pair.
 	#[staticmethod]
 	#[pyo3(signature = (memory=10, initial_scale=None))]
-	fn lbfgs(memory: usize, initial_scale: Option<f64>) -> PyResult<Self> {
+	fn lbfgs(py: Python<'_>, memory: usize, initial_scale: Option<f64>) -> PyResult<Self> {
 		if memory == 0 {
 			return Err(value_error("memory must be at least 1"));
 		}
@@ -131,6 +134,10 @@ impl PyPreconditioner {
 		}
 		Ok(Self {
 			inner: DynPreconditioner::Lbfgs(pre),
+			description: format!(
+				"Preconditioner.lbfgs(memory={memory}, initial_scale={})",
+				optional_float_repr(py, initial_scale)?
+			),
 		})
 	}
 
@@ -143,7 +150,7 @@ impl PyPreconditioner {
 	///         nearly zero.
 	#[staticmethod]
 	#[pyo3(signature = (diagonal, floor=1e-12))]
-	fn jacobi(diagonal: PyReadonlyArrayDyn<'_, f64>, floor: f64) -> PyResult<Self> {
+	fn jacobi(py: Python<'_>, diagonal: PyReadonlyArrayDyn<'_, f64>, floor: f64) -> PyResult<Self> {
 		let shape = Shape::of_array(diagonal.shape()).ok_or_else(|| {
 			value_error(format!(
 				"the diagonal must be 1-D or 2-D, got {}-D",
@@ -169,16 +176,14 @@ impl PyPreconditioner {
 				shape,
 				floor,
 			},
+			description: format!(
+				"Preconditioner.jacobi(<array of shape {shape}>, floor={})",
+				float_repr(py, floor)?
+			),
 		})
 	}
 
-	fn __repr__(&self) -> String {
-		match &self.inner {
-			DynPreconditioner::Identity(_) => "Preconditioner.identity()".to_owned(),
-			DynPreconditioner::Lbfgs(pre) => format!("Preconditioner.lbfgs({pre:?})"),
-			DynPreconditioner::Jacobi { shape, floor, .. } => {
-				format!("Preconditioner.jacobi(shape={shape}, floor={floor:e})")
-			}
-		}
+	fn __repr__(&self) -> &str {
+		&self.description
 	}
 }

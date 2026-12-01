@@ -14,6 +14,7 @@ use numpy::ndarray::{ArrayView1, ArrayView2, Ix1, Ix2};
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArrayDyn};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::PyFloat;
 use riemannopt_core::linalg::{LinAlgBackend, MatrixOps, MatrixView, VectorOps};
 
 pub type T = f64;
@@ -24,6 +25,16 @@ pub type Mat64 = <B as LinAlgBackend<T>>::Matrix;
 /// A `ValueError` with the given message.
 pub fn value_error(message: impl Into<String>) -> PyErr {
 	PyValueError::new_err(message.into())
+}
+
+/// Python's `repr` of a float, such as `1e-06` or `-1.0`.
+pub fn float_repr(py: Python<'_>, value: f64) -> PyResult<String> {
+	Ok(PyFloat::new(py, value).repr()?.to_string())
+}
+
+/// Python's `repr` of an optional float: the float, or `None`.
+pub fn optional_float_repr(py: Python<'_>, value: Option<f64>) -> PyResult<String> {
+	value.map_or_else(|| Ok("None".to_owned()), |v| float_repr(py, v))
 }
 
 /// Shape of a value crossing the boundary, displayed in `NumPy` notation.
