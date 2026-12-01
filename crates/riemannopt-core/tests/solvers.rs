@@ -4,7 +4,7 @@ mod common;
 
 use common::{B, Mat64, Vec64, eigenvalues, random_matrix, random_spd, random_vector, rng};
 use riemannopt_core::linalg::{DecompositionOps, MatrixOps, VectorOps};
-use riemannopt_core::manifold::{Euclidean, Grassmann, Manifold, Oblique, Sphere, Stiefel};
+use riemannopt_core::manifold::{Euclidean, Grassmann, Manifold, Oblique, SPD, Sphere, Stiefel};
 use riemannopt_core::preconditioner::IdentityPreconditioner;
 use riemannopt_core::prelude::*;
 
@@ -464,4 +464,32 @@ fn lbfgs_solves_dictionary_learning_on_oblique() {
 		&stopping(2000, 1e-8),
 	);
 	assert_converged(&result, "L-BFGS");
+}
+
+/// The Karcher mean of two SPD matrices is their geometric mean A # B, the
+/// midpoint Exp_A(½ Log_A(B)) of the geodesic joining them.
+#[test]
+fn lbfgs_finds_geometric_mean_of_two_spd_matrices() {
+	let n = 4;
+	let mut rng = rng(25);
+	let (a, b) = (random_spd(&mut rng, n), random_spd(&mut rng, n));
+	let spd = SPD::<f64, B>::new(n);
+	let mut ws = spd.create_workspace(&a);
+	let mut log = Mat64::zeros(n, n);
+	spd.log_map(&a, &b, &mut log, &mut ws);
+	log.scale_mut(0.5);
+	let mut mean = Mat64::zeros(n, n);
+	spd.exp_map(&a, &log, &mut mean, &mut ws);
+
+	let problem = FrechetMean::<f64, B>::uniform(vec![a, b]);
+	let result = solve(
+		&mut LBFGS::with_default_config(),
+		&problem,
+		&spd,
+		&random_point(&spd, 26),
+		&stopping(200, 1e-10),
+	);
+	assert_converged(&result, "L-BFGS");
+	let err = spd.distance(&result.point, &mean);
+	assert!(err < 1e-8, "d(P, A # B) = {err:e}");
 }

@@ -4,14 +4,14 @@
 
 mod common;
 
-use common::{B, Vec64, random_matrix, random_spd, random_symmetric, random_vector, rng};
+use common::{B, Mat64, Vec64, random_matrix, random_spd, random_symmetric, random_vector, rng};
 use rand::rngs::StdRng;
 use riemannopt_core::manifold::psd_cone::PSDCone;
 use riemannopt_core::manifold::{
 	Euclidean, Grassmann, Hyperbolic, Manifold, Oblique, Product, SPD, Sphere, Stiefel,
 };
 use riemannopt_core::prelude::*;
-use riemannopt_core::problem::check::{gradient_error, hessian_error};
+use riemannopt_core::problem::check::{gradient_error, hessian_error, hessian_error_with};
 
 const SEEDS: [u64; 3] = [10, 20, 30];
 
@@ -41,11 +41,22 @@ fn check_gradient<M: Manifold<f64>, P: Problem<f64, M>>(
 	}
 }
 
+/// Transport used by the finite-difference Hessian check:
+/// `(from, to, vector, out, manifold_ws)`.
+type Transport<'a, M> = dyn Fn(
+		&<M as Manifold<f64>>::Point,
+		&<M as Manifold<f64>>::Point,
+		&<M as Manifold<f64>>::TangentVector,
+		&mut <M as Manifold<f64>>::TangentVector,
+		&mut <M as Manifold<f64>>::Workspace,
+	) + 'a;
+
 fn check_hessian<M: Manifold<f64>, P: Problem<f64, M>>(
 	m: &M,
 	p: &P,
 	x: &M::Point,
 	rng: &mut StdRng,
+	transport: Option<&Transport<'_, M>>,
 ) {
 	let mut ws = p.create_workspace(m, x);
 	let mut mws = m.create_workspace(x);
@@ -73,7 +84,10 @@ fn check_hessian<M: Manifold<f64>, P: Problem<f64, M>>(
 		m.name()
 	);
 
-	let err = hessian_error(p, m, x, &u);
+	let err = match transport {
+		None => hessian_error(p, m, x, &u),
+		Some(t) => hessian_error_with(p, m, x, &u, t),
+	};
 	assert!(
 		err < 1e-6,
 		"{} on {}: Hessian relative error {err:e}",
@@ -89,6 +103,18 @@ where
 	M: Manifold<f64>,
 	P: Problem<f64, M>,
 {
+	check_problem_impl(manifold, make, hessian, None);
+}
+
+fn check_problem_impl<M, P>(
+	manifold: &M,
+	make: impl Fn(&mut StdRng) -> P,
+	hessian: bool,
+	transport: Option<&Transport<'_, M>>,
+) where
+	M: Manifold<f64>,
+	P: Problem<f64, M>,
+{
 	for seed in SEEDS {
 		let mut rng = rng(seed);
 		let problem = make(&mut rng);
@@ -96,9 +122,24 @@ where
 		manifold.random_point(&mut rng, &mut x);
 		check_gradient(manifold, &problem, &x, &mut rng);
 		if hessian {
-			check_hessian(manifold, &problem, &x, &mut rng);
+			check_hessian(manifold, &problem, &x, &mut rng, transport);
 		}
 	}
+}
+
+/// SPD problems: the identity vector transport of the affine-invariant
+/// metric is not a valid transport for the finite-difference Hessian check,
+/// the parallel transport is.
+fn check_spd_problem<P: Problem<f64, SPD<f64, B>>>(
+	n: usize,
+	make: impl Fn(&mut StdRng) -> P,
+	hessian: bool,
+) {
+	let spd = SPD::<f64, B>::new(n);
+	let transport = |from: &Mat64, to: &Mat64, v: &Mat64, out: &mut Mat64, ws: &mut _| {
+		spd.parallel_transport(from, to, v, out, ws);
+	};
+	check_problem_impl(&spd, make, hessian, Some(&transport));
 }
 
 // ── Euclidean ───────────────────────────────────────────────────────────────
@@ -287,38 +328,36 @@ fn phase_retrieval() {
 // ── SPD ─────────────────────────────────────────────────────────────────────
 
 #[test]
-#[ignore = "the gradient disagrees with finite differences"]
 fn frechet_mean() {
-	check_problem(
-		&SPD::<f64, B>::new(3),
+	check_spd_problem(
+		3,
 		|rng| FrechetMean::<f64, B>::uniform((0..4).map(|_| random_spd(rng, 3)).collect()),
 		false,
 	);
 }
 
 #[test]
-#[ignore = "the cost indexes data columns with sample indices and panics"]
 fn metric_learning() {
-	check_problem(
-		&SPD::<f64, B>::new(3),
+	check_spd_problem(
+		3,
 		|rng| {
 			MetricLearning::<f64, B>::new(
-				&random_matrix(rng, 8, 3),
+				&random_matrix(rng, 3, 8),
 				&[(0, 1), (2, 3), (4, 5)],
 				&[(0, 6), (1, 7)],
 				0.5,
 			)
 		},
-		false,
+		true,
 	);
 }
 
 #[test]
 fn gaussian_mixture_covariance() {
-	check_problem(
-		&SPD::<f64, B>::new(3),
+	check_spd_problem(
+		3,
 		|rng| GaussianMixtureCovariance::<f64, B>::new(random_spd(rng, 3), 5.0),
-		false,
+		true,
 	);
 }
 
