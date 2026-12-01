@@ -87,6 +87,8 @@ pub struct PSDConeWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	pub eigenvectors: B::Matrix,
 	/// n-vector — eigenvalues from symmetric_eigen
 	pub eigenvalues: B::Vector,
+	/// Scratch of the eigendecomposition.
+	pub scratch: <B::Matrix as DecompositionOps<T>>::ScratchBuffer,
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -206,6 +208,7 @@ where
 			mat_b: B::Matrix::zeros(self.n, self.n),
 			eigenvectors: B::Matrix::zeros(self.n, self.n),
 			eigenvalues: B::Vector::zeros(self.n),
+			scratch: B::Matrix::create_eigen_scratch(self.n),
 		}
 	}
 
@@ -229,7 +232,11 @@ where
 
 		let mut eigenvalues = B::Vector::zeros(self.n);
 		let mut eigenvectors = B::Matrix::zeros(self.n, self.n);
-		mat.symmetric_eigen(&mut eigenvalues, &mut eigenvectors);
+		mat.symmetric_eigen(
+			&mut eigenvalues,
+			&mut eigenvectors,
+			&mut B::Matrix::create_eigen_scratch(self.n),
+		);
 
 		let threshold = if self.strict {
 			self.tolerance
@@ -258,7 +265,11 @@ where
 
 		let mut eigenvalues = B::Vector::zeros(self.n);
 		let mut eigenvectors = B::Matrix::zeros(self.n, self.n);
-		mat_x.symmetric_eigen(&mut eigenvalues, &mut eigenvectors);
+		mat_x.symmetric_eigen(
+			&mut eigenvalues,
+			&mut eigenvectors,
+			&mut B::Matrix::create_eigen_scratch(self.n),
+		);
 
 		let mut mat_v = B::Matrix::zeros(self.n, self.n);
 		smat::<T, B>(vector, &mut mat_v);
@@ -289,7 +300,11 @@ where
 
 		let mut eigenvalues = B::Vector::zeros(self.n);
 		let mut eigenvectors = B::Matrix::zeros(self.n, self.n);
-		mat.symmetric_eigen(&mut eigenvalues, &mut eigenvectors);
+		mat.symmetric_eigen(
+			&mut eigenvalues,
+			&mut eigenvectors,
+			&mut B::Matrix::create_eigen_scratch(self.n),
+		);
 
 		let mut temp = B::Matrix::zeros(self.n, self.n);
 		self.clamp_and_reconstruct(&mut eigenvalues, &eigenvectors, &mut temp, &mut mat);
@@ -365,7 +380,7 @@ where
 
 		// 3. Eigendecomposition (mat_a is &self, not destroyed)
 		ws.mat_a
-			.symmetric_eigen(&mut ws.eigenvalues, &mut ws.eigenvectors);
+			.symmetric_eigen(&mut ws.eigenvalues, &mut ws.eigenvectors, &mut ws.scratch);
 
 		// 4. Clamp & reconstruct: mat_b = Q·diag(λ), mat_a = mat_b·Qᵀ
 		self.clamp_and_reconstruct(

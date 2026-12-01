@@ -573,17 +573,22 @@ impl<T> DecompositionOps<T> for DMatrix<T>
 where
 	T: RealScalar + NalgebraScalar + RealField,
 {
-	/// nalgebra n'a pas besoin de scratch aligné.
+	/// nalgebra's decompositions allocate their results and need none.
 	type ScratchBuffer = ();
 
+	fn create_qr_scratch(_nrows: usize, _ncols: usize) -> Self::ScratchBuffer {}
+
+	fn create_svd_scratch(_nrows: usize, _ncols: usize) -> Self::ScratchBuffer {}
+
+	fn create_eigen_scratch(_n: usize) -> Self::ScratchBuffer {}
+
+	fn create_cholesky_scratch(_n: usize, _rhs_ncols: usize) -> Self::ScratchBuffer {}
+
+	/// nalgebra keeps its Householder factors itself: a minimal buffer lets
+	/// workspaces be created alike for both backends.
 	fn qr_h_factor_shape(nrows: usize, ncols: usize) -> (usize, usize) {
-		// nalgebra ne requiert pas de buffer Householder externe.
-		// On retourne (1, min(m,n)) pour que le workspace puisse
-		// allouer un buffer minimal sans cas spécial.
 		(1, nrows.min(ncols))
 	}
-
-	fn create_qr_scratch(_nrows: usize, _ncols: usize) -> Self::ScratchBuffer {}
 
 	#[inline]
 	fn qr(
@@ -599,7 +604,7 @@ where
 	}
 
 	#[inline]
-	fn svd(&self, u: &mut Self, s: &mut DVector<T>, vt: &mut Self) {
+	fn svd(&self, u: &mut Self, s: &mut DVector<T>, vt: &mut Self, _scratch: &mut ()) {
 		let decomp = self.clone().svd(true, true);
 		if let Some(ref u_mat) = decomp.u {
 			u.copy_from(u_mat);
@@ -610,7 +615,12 @@ where
 		}
 	}
 
-	fn symmetric_eigen(&self, eigenvalues: &mut DVector<T>, eigenvectors: &mut Self) {
+	fn symmetric_eigen(
+		&self,
+		eigenvalues: &mut DVector<T>,
+		eigenvectors: &mut Self,
+		_scratch: &mut (),
+	) {
 		// nalgebra reads the lower triangle, like faer, but returns the
 		// eigenvalues unsorted: sort them ascending to honour the contract.
 		let decomp = nalgebra::SymmetricEigen::new(self.clone());
@@ -632,7 +642,7 @@ where
 	}
 
 	#[inline]
-	fn cholesky(&self, l: &mut Self) -> bool {
+	fn cholesky(&self, l: &mut Self, _scratch: &mut ()) -> bool {
 		let Some(chol) = nalgebra::linalg::Cholesky::new(self.clone()) else {
 			return false;
 		};
@@ -650,7 +660,7 @@ where
 	}
 
 	#[inline]
-	fn cholesky_solve(&self, rhs: &Self, result: &mut Self) -> bool {
+	fn cholesky_solve(&self, rhs: &Self, result: &mut Self, _scratch: &mut ()) -> bool {
 		let Some(chol) = nalgebra::linalg::Cholesky::new(self.clone()) else {
 			return false;
 		};
@@ -790,7 +800,7 @@ mod tests {
 		let mut u = DMatrix::<f64>::zeros(3, 3);
 		let mut s = DVector::<f64>::zeros(3);
 		let mut vt = DMatrix::<f64>::zeros(3, 3);
-		DecompositionOps::svd(&m, &mut u, &mut s, &mut vt);
+		DecompositionOps::svd(&m, &mut u, &mut s, &mut vt, &mut ());
 		for i in 0..3 {
 			assert_relative_eq!(VectorView::get(&s, i), 1.0, epsilon = 1e-10);
 		}
@@ -825,7 +835,7 @@ mod tests {
 		let m = <DMatrix<f64> as MatrixOps<f64>>::from_diagonal(&diag);
 		let mut eigenvalues = DVector::<f64>::zeros(3);
 		let mut eigenvectors = DMatrix::<f64>::zeros(3, 3);
-		DecompositionOps::symmetric_eigen(&m, &mut eigenvalues, &mut eigenvectors);
+		DecompositionOps::symmetric_eigen(&m, &mut eigenvalues, &mut eigenvectors, &mut ());
 		let mut eigs: Vec<f64> = VectorView::iter(&eigenvalues).collect();
 		eigs.sort_by(|a, b| a.partial_cmp(b).unwrap());
 		assert_relative_eq!(eigs[0], 1.0, epsilon = 1e-10);
@@ -838,7 +848,7 @@ mod tests {
 		let m =
 			<DMatrix<f64> as MatrixOps<f64>>::from_fn(2, 2, |i, j| [[4.0, 2.0], [2.0, 3.0]][i][j]);
 		let mut l = DMatrix::<f64>::zeros(2, 2);
-		assert!(DecompositionOps::cholesky(&m, &mut l));
+		assert!(DecompositionOps::cholesky(&m, &mut l, &mut ()));
 		let reconstructed = MatrixOps::mat_mul(&l, &MatrixOps::transpose_to_owned(&l));
 		for i in 0..2 {
 			for j in 0..2 {
@@ -915,7 +925,7 @@ mod tests {
 			<DMatrix<f64> as MatrixOps<f64>>::from_fn(2, 2, |i, j| [[4.0, 2.0], [2.0, 3.0]][i][j]);
 		let b = <DMatrix<f64> as MatrixOps<f64>>::identity(2);
 		let mut x = <DMatrix<f64> as MatrixOps<f64>>::zeros(2, 2);
-		assert!(DecompositionOps::cholesky_solve(&a, &b, &mut x));
+		assert!(DecompositionOps::cholesky_solve(&a, &b, &mut x, &mut ()));
 		let ax = MatrixOps::mat_mul(&a, &x);
 		for i in 0..2 {
 			for j in 0..2 {
@@ -951,7 +961,7 @@ mod tests {
 		);
 		let mut values = DVector::<f64>::zeros(4);
 		let mut vectors = DMatrix::<f64>::zeros(4, 4);
-		DecompositionOps::symmetric_eigen(&a, &mut values, &mut vectors);
+		DecompositionOps::symmetric_eigen(&a, &mut values, &mut vectors, &mut ());
 		for k in 1..4 {
 			assert!(values[k - 1] <= values[k]);
 		}

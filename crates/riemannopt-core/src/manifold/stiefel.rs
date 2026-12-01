@@ -186,7 +186,12 @@ where
 		let mut u = B::Matrix::zeros(self.n, self.p);
 		let mut s = B::Vector::zeros(self.p);
 		let mut vt = B::Matrix::zeros(self.p, self.p);
-		point.svd(&mut u, &mut s, &mut vt);
+		point.svd(
+			&mut u,
+			&mut s,
+			&mut vt,
+			&mut B::Matrix::create_svd_scratch(self.n, self.p),
+		);
 		result.gemm(T::one(), u.as_view(), vt.as_view(), T::zero());
 	}
 

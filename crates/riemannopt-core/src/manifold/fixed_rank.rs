@@ -116,6 +116,7 @@ pub struct FixedRankWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	core_u: B::Matrix,
 	core_s: B::Vector,
 	core_vt: B::Matrix,
+	scratch_core: <B::Matrix as DecompositionOps<T>>::ScratchBuffer,
 	inv_s: B::Vector,
 	mk_a: B::Matrix,
 	mk_b: B::Matrix,
@@ -221,7 +222,12 @@ where
 			B::Vector::zeros(r),
 			B::Matrix::zeros(r, self.n),
 		);
-		a.svd(&mut u, &mut s, &mut vt);
+		a.svd(
+			&mut u,
+			&mut s,
+			&mut vt,
+			&mut B::Matrix::create_svd_scratch(self.m, self.n),
+		);
 		FixedRankPoint {
 			u: u.columns_to_owned(0, self.k),
 			s: B::Vector::from_fn(self.k, |i| s.get(i)),
@@ -244,7 +250,12 @@ where
 			.gemm(T::one(), ws.ru.as_view(), ws.block.as_view(), T::zero());
 		ws.core
 			.gemm_bt(T::one(), ws.ru_block.as_view(), ws.rv.as_view(), T::zero());
-		ws.core.svd(&mut ws.core_u, &mut ws.core_s, &mut ws.core_vt);
+		ws.core.svd(
+			&mut ws.core_u,
+			&mut ws.core_s,
+			&mut ws.core_vt,
+			&mut ws.scratch_core,
+		);
 		let k = self.k;
 		result.u.gemm(
 			T::one(),
@@ -293,6 +304,7 @@ where
 			core_u: B::Matrix::zeros(ru, q),
 			core_s: B::Vector::zeros(q),
 			core_vt: B::Matrix::zeros(q, rv),
+			scratch_core: B::Matrix::create_svd_scratch(ru, rv),
 			inv_s: B::Vector::zeros(k),
 			mk_a: B::Matrix::zeros(m, k),
 			mk_b: B::Matrix::zeros(m, k),

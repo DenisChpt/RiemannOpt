@@ -24,6 +24,7 @@ faer-backend = ["dep:faer"]
 nalgebra-backend = ["dep:nalgebra"]
 
 [dev-dependencies]
+allocation-counter = { workspace = true }
 approx = { workspace = true }
 criterion = { workspace = true }
 

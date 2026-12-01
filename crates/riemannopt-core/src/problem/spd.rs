@@ -348,9 +348,10 @@ pub struct GMMWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	egrad: B::Matrix,
 	inv_scatter: B::Matrix,
 	tmp: B::Matrix,
-	eigenvalues: B::Vector,
-	eigenvectors: B::Matrix,
-	_phantom: PhantomData<T>,
+	/// Cholesky factor L of Σ.
+	factor: B::Matrix,
+	identity: B::Matrix,
+	scratch: <B::Matrix as DecompositionOps<T>>::ScratchBuffer,
 }
 
 impl<T, B, M> Problem<T, M> for GaussianMixtureCovariance<T, B>
@@ -370,9 +371,9 @@ where
 			egrad: B::Matrix::zeros(n, n),
 			inv_scatter: B::Matrix::zeros(n, n),
 			tmp: B::Matrix::zeros(n, n),
-			eigenvalues: B::Vector::zeros(n),
-			eigenvectors: B::Matrix::zeros(n, n),
-			_phantom: PhantomData,
+			factor: B::Matrix::zeros(n, n),
+			identity: B::Matrix::identity(n),
+			scratch: B::Matrix::create_cholesky_scratch(n, n),
 		}
 	}
 
@@ -386,13 +387,19 @@ where
 		let n = MatrixView::nrows(point);
 		let half = <T as Scalar>::from_f64(0.5);
 
-		DecompositionOps::symmetric_eigen(point, &mut ws.eigenvalues, &mut ws.eigenvectors);
+		// log det Σ = 2 Σᵢ ln Lᵢᵢ for Σ = L Lᵀ.
+		let factored = point.cholesky(&mut ws.factor, &mut ws.scratch);
+		debug_assert!(
+			factored,
+			"GaussianMixtureCovariance: Σ is not positive definite"
+		);
 		let mut log_det = T::zero();
 		for i in 0..n {
-			log_det += ws.eigenvalues.get(i).max(T::EPSILON).ln();
+			log_det += ws.factor.get(i, i).ln();
 		}
+		log_det = log_det + log_det;
 
-		point.inverse(&mut ws.sigma_inv);
+		Self::invert(point, ws);
 		let trace_inv_scatter = ws.sigma_inv.frobenius_dot(&self.scatter);
 
 		half * log_det + half * trace_inv_scatter / self.n_eff
@@ -456,12 +463,20 @@ where
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> GaussianMixtureCovariance<T, B> {
+	/// Σ⁻¹ into `ws.sigma_inv`, by Cholesky.
+	fn invert(point: &B::Matrix, ws: &mut GMMWorkspace<T, B>) {
+		let solved = point.cholesky_solve(&ws.identity, &mut ws.sigma_inv, &mut ws.scratch);
+		debug_assert!(
+			solved,
+			"GaussianMixtureCovariance: Σ is not positive definite"
+		);
+	}
+
 	/// ∇f(Σ) = ½ A − ½ A S A / n_eff with A = Σ⁻¹, into `ws.egrad`; leaves
 	/// A in `ws.sigma_inv` and A S in `ws.inv_scatter`.
 	fn euclidean_gradient(&self, point: &B::Matrix, ws: &mut GMMWorkspace<T, B>) {
 		let half = <T as Scalar>::from_f64(0.5);
-		let invertible = point.inverse(&mut ws.sigma_inv);
-		debug_assert!(invertible, "GaussianMixtureCovariance: singular covariance");
+		Self::invert(point, ws);
 		ws.inv_scatter.gemm(
 			T::one(),
 			ws.sigma_inv.as_view(),

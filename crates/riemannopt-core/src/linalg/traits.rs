@@ -464,31 +464,48 @@ pub trait MatrixOps<T: RealScalar>: MatrixView<T> + Send + Sync {
 //  Decompositions (separate trait — only required by manifolds that use them)
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// Matrix decomposition operations.
+/// Matrix decompositions.
+///
+/// The decompositions used on the hot path write into caller-provided
+/// outputs and draw their temporaries from a scratch buffer created once
+/// for the dimensions at hand (`create_*_scratch`), so that with faer they
+/// do not allocate. nalgebra's decompositions return new matrices: with
+/// that backend they allocate whatever the buffers.
 pub trait DecompositionOps<T: RealScalar>: MatrixOps<T> {
-	/// Aligned scratch bytes for decomposition temporaries.
-	/// faer: `MemBuffer`.  nalgebra: `()`.
-	///
-	/// One instance per workspace, reusable across all decompositions.
+	/// Scratch memory of the decompositions: faer's `MemBuffer`, `()` for
+	/// nalgebra.
 	type ScratchBuffer: Send + Sync;
+
+	// ── Scratch ──────────────────────────────────────────────────────
+
+	/// Scratch for [`qr`](Self::qr) of an m×n matrix.
+	fn create_qr_scratch(nrows: usize, ncols: usize) -> Self::ScratchBuffer;
+
+	/// Scratch for [`svd`](Self::svd) of an m×n matrix.
+	fn create_svd_scratch(nrows: usize, ncols: usize) -> Self::ScratchBuffer;
+
+	/// Scratch for [`symmetric_eigen`](Self::symmetric_eigen) of an n×n
+	/// matrix.
+	fn create_eigen_scratch(n: usize) -> Self::ScratchBuffer;
+
+	/// Scratch for [`cholesky`](Self::cholesky) of an n×n matrix and for
+	/// [`cholesky_solve`](Self::cholesky_solve) with `rhs_ncols` right-hand
+	/// sides.
+	fn create_cholesky_scratch(n: usize, rhs_ncols: usize) -> Self::ScratchBuffer;
 
 	// ── QR ───────────────────────────────────────────────────────────
 
-	/// Returns (block_size, k) — required shape of the `h_factor` buffer
-	/// for QR decomposition of an m×n matrix.
+	/// Returns (block_size, k), the shape of the `h_factor` buffer of the
+	/// QR decomposition of an m×n matrix.
 	fn qr_h_factor_shape(nrows: usize, ncols: usize) -> (usize, usize);
 
-	/// Creates a scratch buffer sized for QR of an m×n matrix.
-	/// Call once at workspace creation.
-	fn create_qr_scratch(nrows: usize, ncols: usize) -> Self::ScratchBuffer;
-
-	/// Thin QR: self = Q R.  **Zero heap allocation.**
+	/// Thin QR: self = Q R, with k = min(m, n).
 	///
-	/// `self` is destroyed (overwritten with Householder representation).
-	/// - `q`:        m × k  output  (k = min(m,n))
-	/// - `r`:        k × n  output  (upper triangular)
-	/// - `h_factor`: block_size × k  (from `qr_h_factor_shape`)
-	/// - `scratch`:  pre-allocated byte buffer (from `create_qr_scratch`)
+	/// `self` is overwritten by the Householder representation.
+	/// - `q`: m × k output, orthonormal columns;
+	/// - `r`: k × n output, upper triangular;
+	/// - `h_factor`: block_size × k (see [`qr_h_factor_shape`](Self::qr_h_factor_shape));
+	/// - `scratch`: from [`create_qr_scratch`](Self::create_qr_scratch).
 	fn qr(
 		&mut self,
 		q: &mut Self,
@@ -499,8 +516,20 @@ pub trait DecompositionOps<T: RealScalar>: MatrixOps<T> {
 
 	// ── SVD ──────────────────────────────────────────────────────────
 
-	/// Thin SVD: self = U Σ Vᵀ.
-	fn svd(&self, u: &mut Self, s: &mut Self::Col, vt: &mut Self);
+	/// Thin SVD: self = U diag(s) Vᵀ, with k = min(m, n): `u` is m×k, `s`
+	/// holds the singular values in nonincreasing order and `vt` is k×n.
+	///
+	/// # Panics
+	///
+	/// Panics if the iteration fails to converge, which happens only for
+	/// non-finite entries.
+	fn svd(
+		&self,
+		u: &mut Self,
+		s: &mut Self::Col,
+		vt: &mut Self,
+		scratch: &mut Self::ScratchBuffer,
+	);
 
 	// ── Symmetric Eigen ──────────────────────────────────────────────
 
@@ -508,22 +537,41 @@ pub trait DecompositionOps<T: RealScalar>: MatrixOps<T> {
 	///
 	/// Only the lower triangle of `self` is read. Eigenvalues are returned in
 	/// ascending order, eigenvectors as the matching orthonormal columns of V.
-	fn symmetric_eigen(&self, eigenvalues: &mut Self::Col, eigenvectors: &mut Self);
+	///
+	/// # Panics
+	///
+	/// Panics if the iteration fails to converge, which happens only for
+	/// non-finite entries.
+	fn symmetric_eigen(
+		&self,
+		eigenvalues: &mut Self::Col,
+		eigenvectors: &mut Self,
+		scratch: &mut Self::ScratchBuffer,
+	);
 
 	// ── Cholesky ─────────────────────────────────────────────────────
 
-	/// Cholesky: self = L Lᵀ.  Returns `false` if not positive definite.
-	fn cholesky(&self, l: &mut Self) -> bool;
+	/// Cholesky factor: self = L Lᵀ with L lower triangular, reading the
+	/// lower triangle of `self`. Returns `false` if `self` is not positive
+	/// definite, leaving `l` unspecified.
+	fn cholesky(&self, l: &mut Self, scratch: &mut Self::ScratchBuffer) -> bool;
 
-	// ── Inverse / Solve ──────────────────────────────────────────────
+	/// Solves self · X = rhs for a symmetric positive definite `self` (lower
+	/// triangle read), by Cholesky. Returns `false` if `self` is not
+	/// positive definite, leaving `result` unspecified.
+	fn cholesky_solve(
+		&self,
+		rhs: &Self,
+		result: &mut Self,
+		scratch: &mut Self::ScratchBuffer,
+	) -> bool;
 
-	/// General matrix inverse (LU with partial pivoting) into `result`.
-	///
-	/// Returns `false`, leaving `result` unspecified, if `self` is singular.
+	// ── Inverse ──────────────────────────────────────────────────────
+
+	/// General inverse by LU with partial pivoting. Returns `false`,
+	/// leaving `result` unspecified, if `self` is singular. Cold path:
+	/// allocates.
 	fn inverse(&self, result: &mut Self) -> bool;
-
-	/// Solve A x = rhs via Cholesky into pre-allocated `result`.
-	fn cholesky_solve(&self, rhs: &Self, result: &mut Self) -> bool;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

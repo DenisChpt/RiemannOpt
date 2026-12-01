@@ -15,16 +15,22 @@
 //! - GEMM variants use faer's native transpose views (stride swap, zero-alloc).
 //! - `column()`, `columns()`, `rows()` return borrowed views — no heap allocation.
 
-use faer::linalg::solvers::{DenseSolveCore, Solve};
-use faer::{Col, ColRef, Conj, Mat, MatRef, Side};
+use faer::linalg::solvers::DenseSolveCore;
+use faer::mat::AsMatMut;
+use faer::{Col, ColRef, Conj, Mat, MatRef, Par};
 
 use super::traits::{
 	DecompositionOps, ElementWise, LinAlgBackend, MatrixOps, MatrixView, VectorOps, VectorView,
 };
 use faer::dyn_stack::{MemBuffer, MemStack, StackReq};
+use faer::linalg::cholesky::llt;
+use faer::linalg::cholesky::llt::factor::LltRegularization;
+use faer::linalg::evd::{self, ComputeEigenvectors};
 use faer::linalg::householder;
 use faer::linalg::qr::no_pivoting::factor;
-use faer::reborrow::ReborrowMut;
+use faer::linalg::svd::{self, ComputeSvdVectors};
+use faer::linalg::{temp_mat_scratch, temp_mat_zeroed};
+use faer::reborrow::{Reborrow, ReborrowMut};
 
 use super::parallel_policy;
 // ═══════════════════════════════════════════════════════════════════════════
@@ -926,9 +932,49 @@ macro_rules! impl_faer_decomposition_ops {
 				);
 			}
 
+			// ── Scratch for the other decompositions ─────────────────
+
+			fn create_svd_scratch(nrows: usize, ncols: usize) -> MemBuffer {
+				let k = nrows.min(ncols);
+				MemBuffer::new(StackReq::all_of(&[
+					temp_mat_scratch::<$t>(ncols, k),
+					svd::svd_scratch::<$t>(
+						nrows,
+						ncols,
+						ComputeSvdVectors::Thin,
+						ComputeSvdVectors::Thin,
+						faer::get_global_parallelism(),
+						Default::default(),
+					),
+				]))
+			}
+
+			fn create_eigen_scratch(n: usize) -> MemBuffer {
+				MemBuffer::new(evd::self_adjoint_evd_scratch::<$t>(
+					n,
+					ComputeEigenvectors::Yes,
+					faer::get_global_parallelism(),
+					Default::default(),
+				))
+			}
+
+			fn create_cholesky_scratch(n: usize, rhs_ncols: usize) -> MemBuffer {
+				MemBuffer::new(StackReq::all_of(&[
+					temp_mat_scratch::<$t>(n, n),
+					StackReq::any_of(&[
+						llt::factor::cholesky_in_place_scratch::<$t>(
+							n,
+							Par::Seq,
+							Default::default(),
+						),
+						llt::solve::solve_in_place_scratch::<$t>(n, rhs_ncols, Par::Seq),
+					]),
+				]))
+			}
+
 			// ── SVD ──────────────────────────────────────────────────
 			#[inline]
-			fn svd(&self, u: &mut Self, s: &mut Col<$t>, vt: &mut Self) {
+			fn svd(&self, u: &mut Self, s: &mut Col<$t>, vt: &mut Self, scratch: &mut MemBuffer) {
 				let m = self.nrows();
 				let n = self.ncols();
 				let k = m.min(n);
@@ -937,41 +983,71 @@ macro_rules! impl_faer_decomposition_ops {
 				debug_assert_eq!(s.nrows(), k);
 				debug_assert_eq!((vt.nrows(), vt.ncols()), (k, n));
 
-				let decomp = self.thin_svd().expect("SVD failed");
-				u.as_mut().copy_from(decomp.U());
-				s.as_mut().copy_from(decomp.S().column_vector());
-				vt.as_mut().copy_from(decomp.V().transpose());
+				let mut stack = MemStack::new(scratch);
+				let (mut v, stack) = temp_mat_zeroed::<$t, _, _>(n, k, stack.rb_mut());
+				let mut v = v.as_mat_mut();
+				svd::svd(
+					self.as_ref(),
+					s.as_diagonal_mut(),
+					Some(u.as_mut()),
+					Some(v.rb_mut()),
+					parallel_policy::qr(m, n),
+					stack,
+					Default::default(),
+				)
+				.expect("the SVD iteration converges for finite matrices");
+				vt.as_mut().copy_from(v.transpose());
 			}
 
 			// ── Symmetric Eigen ──────────────────────────────────────
 			#[inline]
-			fn symmetric_eigen(&self, eigenvalues: &mut Col<$t>, eigenvectors: &mut Self) {
+			fn symmetric_eigen(
+				&self,
+				eigenvalues: &mut Col<$t>,
+				eigenvectors: &mut Self,
+				scratch: &mut MemBuffer,
+			) {
 				let n = self.nrows();
 				debug_assert_eq!(self.ncols(), n);
 				debug_assert_eq!(eigenvalues.nrows(), n);
 				debug_assert_eq!((eigenvectors.nrows(), eigenvectors.ncols()), (n, n));
 
-				let decomp = self
-					.self_adjoint_eigen(Side::Lower)
-					.expect("Eigendecomposition failed");
-				eigenvalues.as_mut().copy_from(decomp.S().column_vector());
-				eigenvectors.as_mut().copy_from(decomp.U());
+				let mut stack = MemStack::new(scratch);
+				evd::self_adjoint_evd(
+					self.as_ref(),
+					eigenvalues.as_diagonal_mut(),
+					Some(eigenvectors.as_mut()),
+					parallel_policy::qr(n, n),
+					stack.rb_mut(),
+					Default::default(),
+				)
+				.expect("the eigenvalue iteration converges for finite matrices");
 			}
 
 			// ── Cholesky ─────────────────────────────────────────────
 			#[inline]
-			fn cholesky(&self, l: &mut Self) -> bool {
+			fn cholesky(&self, l: &mut Self, scratch: &mut MemBuffer) -> bool {
 				let n = self.nrows();
 				debug_assert_eq!(self.ncols(), n);
 				debug_assert_eq!((l.nrows(), l.ncols()), (n, n));
 
-				match self.llt(Side::Lower) {
-					Ok(llt) => {
-						l.as_mut().copy_from(llt.L());
-						true
+				l.as_mut().copy_from(self.as_ref());
+				let mut stack = MemStack::new(scratch);
+				let factored = llt::factor::cholesky_in_place(
+					l.as_mut(),
+					LltRegularization::default(),
+					Par::Seq,
+					stack.rb_mut(),
+					Default::default(),
+				)
+				.is_ok();
+				// The factorisation leaves the strict upper triangle untouched.
+				for j in 1..n {
+					for i in 0..j {
+						l[(i, j)] = 0.0 as $t;
 					}
-					Err(_) => false,
 				}
+				factored
 			}
 
 			// ── Inverse ──────────────────────────────────────────────
@@ -986,15 +1062,35 @@ macro_rules! impl_faer_decomposition_ops {
 
 			// ── Cholesky Solve ───────────────────────────────────────
 			#[inline]
-			fn cholesky_solve(&self, rhs: &Self, result: &mut Self) -> bool {
-				match self.llt(Side::Lower) {
-					Ok(llt) => {
-						result.as_mut().copy_from(rhs.as_ref());
-						llt.solve_in_place(result.as_mut());
-						true
-					}
-					Err(_) => false,
+			fn cholesky_solve(
+				&self,
+				rhs: &Self,
+				result: &mut Self,
+				scratch: &mut MemBuffer,
+			) -> bool {
+				let n = self.nrows();
+				debug_assert_eq!(self.ncols(), n);
+				debug_assert_eq!(rhs.nrows(), n);
+				debug_assert_eq!((result.nrows(), result.ncols()), (n, rhs.ncols()));
+
+				let mut stack = MemStack::new(scratch);
+				let (mut l, stack) = temp_mat_zeroed::<$t, _, _>(n, n, stack.rb_mut());
+				let mut l = l.as_mat_mut();
+				l.copy_from(self.as_ref());
+				if llt::factor::cholesky_in_place(
+					l.rb_mut(),
+					LltRegularization::default(),
+					Par::Seq,
+					&mut *stack,
+					Default::default(),
+				)
+				.is_err()
+				{
+					return false;
 				}
+				result.as_mut().copy_from(rhs.as_ref());
+				llt::solve::solve_in_place(l.rb(), result.as_mut(), Par::Seq, stack);
+				true
 			}
 		}
 	};
@@ -1148,14 +1244,89 @@ mod tests {
 
 	#[test]
 	fn test_svd() {
-		let m = <Mat<f64> as MatrixOps<f64>>::identity(3);
-		let mut u = Mat::<f64>::zeros(3, 3);
+		let a = Mat::<f64>::from_fn(4, 3, |i, j| {
+			(i * 3 + j) as f64 + f64::from(u8::from(i == j))
+		});
+		let mut u = Mat::<f64>::zeros(4, 3);
 		let mut s = Col::<f64>::zeros(3);
 		let mut vt = Mat::<f64>::zeros(3, 3);
-		DecompositionOps::svd(&m, &mut u, &mut s, &mut vt);
-		for i in 0..3 {
-			assert!((VectorView::get(&s, i) - 1.0).abs() < 1e-10);
+		let mut scratch = <Mat<f64> as DecompositionOps<f64>>::create_svd_scratch(4, 3);
+		DecompositionOps::svd(&a, &mut u, &mut s, &mut vt, &mut scratch);
+		assert!(
+			s[0] >= s[1] && s[1] >= s[2],
+			"singular values not sorted: {s:?}"
+		);
+		let mut us = Mat::<f64>::zeros(4, 3);
+		us.scale_columns(&u, &s);
+		let rebuilt = MatrixOps::mat_mul(&us, &vt);
+		for i in 0..4 {
+			for j in 0..3 {
+				assert!((rebuilt[(i, j)] - a[(i, j)]).abs() < 1e-12);
+			}
 		}
+	}
+
+	#[test]
+	fn test_cholesky() {
+		let a = Mat::<f64>::from_fn(3, 3, |i, j| {
+			[[4.0, 2.0, 1.0], [2.0, 5.0, 3.0], [1.0, 3.0, 6.0]][i][j]
+		});
+		let mut l = Mat::<f64>::from_fn(3, 3, |_, _| f64::NAN);
+		let mut scratch = <Mat<f64> as DecompositionOps<f64>>::create_cholesky_scratch(3, 3);
+		assert!(DecompositionOps::cholesky(&a, &mut l, &mut scratch));
+		assert!(
+			(0..3).all(|j| (0..j).all(|i| l[(i, j)] == 0.0)),
+			"L is not lower triangular"
+		);
+		let llt = MatrixOps::mat_mul(&l, &l.transpose_to_owned());
+		for i in 0..3 {
+			for j in 0..3 {
+				assert!((llt[(i, j)] - a[(i, j)]).abs() < 1e-12);
+			}
+		}
+		let indefinite = Mat::<f64>::from_fn(2, 2, |i, j| if i == j { 1.0 } else { 2.0 });
+		let mut l = Mat::<f64>::zeros(2, 2);
+		assert!(!DecompositionOps::cholesky(
+			&indefinite,
+			&mut l,
+			&mut scratch
+		));
+	}
+
+	/// With their scratch created, the decompositions do not allocate.
+	#[test]
+	fn decompositions_do_not_allocate() {
+		let n = 6;
+		let a = Mat::<f64>::from_fn(n, n, |i, j| {
+			if i == j {
+				10.0
+			} else {
+				1.0 / (1 + i + j) as f64
+			}
+		});
+		let (mut u, mut s, mut vt) = (Mat::zeros(n, n), Col::zeros(n), Mat::zeros(n, n));
+		let (mut values, mut vectors) = (Col::zeros(n), Mat::zeros(n, n));
+		let (mut l, mut x) = (Mat::zeros(n, n), Mat::zeros(n, n));
+		let mut svd_scratch = <Mat<f64> as DecompositionOps<f64>>::create_svd_scratch(n, n);
+		let mut eigen_scratch = <Mat<f64> as DecompositionOps<f64>>::create_eigen_scratch(n);
+		let mut cholesky_scratch =
+			<Mat<f64> as DecompositionOps<f64>>::create_cholesky_scratch(n, n);
+		let info = allocation_counter::measure(|| {
+			DecompositionOps::svd(&a, &mut u, &mut s, &mut vt, &mut svd_scratch);
+			DecompositionOps::symmetric_eigen(&a, &mut values, &mut vectors, &mut eigen_scratch);
+			assert!(DecompositionOps::cholesky(
+				&a,
+				&mut l,
+				&mut cholesky_scratch
+			));
+			assert!(DecompositionOps::cholesky_solve(
+				&a,
+				&a,
+				&mut x,
+				&mut cholesky_scratch
+			));
+		});
+		assert_eq!(info.count_total, 0);
 	}
 
 	#[test]
@@ -1164,7 +1335,12 @@ mod tests {
 		let m = <Mat<f64> as MatrixOps<f64>>::from_diagonal(&diag);
 		let mut eigenvalues = Col::<f64>::zeros(3);
 		let mut eigenvectors = Mat::<f64>::zeros(3, 3);
-		DecompositionOps::symmetric_eigen(&m, &mut eigenvalues, &mut eigenvectors);
+		DecompositionOps::symmetric_eigen(
+			&m,
+			&mut eigenvalues,
+			&mut eigenvectors,
+			&mut <Mat<f64> as DecompositionOps<f64>>::create_eigen_scratch(3),
+		);
 		let mut eigs: Vec<f64> = VectorView::iter(&eigenvalues).collect();
 		eigs.sort_by(|a, b| a.partial_cmp(b).unwrap());
 		assert!((eigs[0] - 1.0).abs() < 1e-10);
@@ -1217,7 +1393,12 @@ mod tests {
 		let a = <Mat<f64> as MatrixOps<f64>>::from_fn(2, 2, |i, j| [[4.0, 2.0], [2.0, 3.0]][i][j]);
 		let b = <Mat<f64> as MatrixOps<f64>>::identity(2);
 		let mut x = <Mat<f64> as MatrixOps<f64>>::zeros(2, 2);
-		assert!(DecompositionOps::cholesky_solve(&a, &b, &mut x));
+		assert!(DecompositionOps::cholesky_solve(
+			&a,
+			&b,
+			&mut x,
+			&mut <Mat<f64> as DecompositionOps<f64>>::create_cholesky_scratch(2, 2),
+		));
 		let ax = MatrixOps::mat_mul(&a, &x);
 		for i in 0..2 {
 			for j in 0..2 {

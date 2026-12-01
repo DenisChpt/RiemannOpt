@@ -71,6 +71,8 @@ pub struct SPDWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	buf_d: B::Matrix,
 	eigenvectors: B::Matrix,
 	eigenvalues: B::Vector,
+	eigen_scratch: <B::Matrix as DecompositionOps<T>>::ScratchBuffer,
+	cholesky_scratch: <B::Matrix as DecompositionOps<T>>::ScratchBuffer,
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> SPD<T, B> {
@@ -106,22 +108,28 @@ where
 	}
 
 	/// `out ← P⁻¹ rhs` by Cholesky.
-	fn solve(point: &B::Matrix, rhs: &B::Matrix, out: &mut B::Matrix) {
-		let solved = point.cholesky_solve(rhs, out);
+	fn solve(
+		point: &B::Matrix,
+		rhs: &B::Matrix,
+		out: &mut B::Matrix,
+		scratch: &mut <B::Matrix as DecompositionOps<T>>::ScratchBuffer,
+	) {
+		let solved = point.cholesky_solve(rhs, out, scratch);
 		debug_assert!(solved, "SPD: point is not positive definite");
 	}
 
 	/// `out ← Q diag(f(λ)) Qᵀ` for the symmetric matrix `a = Q diag(λ) Qᵀ`,
-	/// using `vecs`, `vals` and `scratch` as buffers.
+	/// using `vecs`, `vals`, `scratch` and `decomposition` as buffers.
 	fn spectral(
 		a: &B::Matrix,
 		f: impl FnMut(T) -> T,
 		vals: &mut B::Vector,
 		vecs: &mut B::Matrix,
 		scratch: &mut B::Matrix,
+		decomposition: &mut <B::Matrix as DecompositionOps<T>>::ScratchBuffer,
 		out: &mut B::Matrix,
 	) {
-		a.symmetric_eigen(vals, vecs);
+		a.symmetric_eigen(vals, vecs, decomposition);
 		vals.map_mut(f);
 		scratch.scale_columns(vecs, vals);
 		out.gemm_bt(T::one(), scratch.as_view(), vecs.as_view(), T::zero());
@@ -145,6 +153,7 @@ where
 			&mut ws.eigenvalues,
 			&mut ws.eigenvectors,
 			&mut ws.buf_c,
+			&mut ws.eigen_scratch,
 			&mut ws.sqrt,
 		);
 		Self::spectral(
@@ -153,6 +162,7 @@ where
 			&mut ws.eigenvalues,
 			&mut ws.eigenvectors,
 			&mut ws.buf_c,
+			&mut ws.eigen_scratch,
 			&mut ws.inv_sqrt,
 		);
 	}
@@ -172,6 +182,7 @@ where
 			&mut ws.eigenvalues,
 			&mut ws.eigenvectors,
 			&mut ws.buf_c,
+			&mut ws.eigen_scratch,
 			&mut ws.buf_a,
 		);
 		Self::congruence(&ws.sqrt, &ws.buf_a, &mut ws.buf_c, result);
@@ -192,8 +203,11 @@ where
 	/// the frame of P loaded by [`load_frame`](Self::load_frame).
 	pub fn squared_distance_in_frame(&self, other: &B::Matrix, ws: &mut SPDWorkspace<T, B>) -> T {
 		Self::congruence(&ws.inv_sqrt, other, &mut ws.buf_c, &mut ws.buf_d);
-		ws.buf_d
-			.symmetric_eigen(&mut ws.eigenvalues, &mut ws.eigenvectors);
+		ws.buf_d.symmetric_eigen(
+			&mut ws.eigenvalues,
+			&mut ws.eigenvectors,
+			&mut ws.eigen_scratch,
+		);
 		VectorView::iter(&ws.eigenvalues)
 			.map(|m| Float::powi(Float::ln(m), 2))
 			.fold(T::zero(), |a, b| a + b)
@@ -241,6 +255,7 @@ where
 			&mut ws.eigenvalues,
 			&mut ws.eigenvectors,
 			&mut ws.buf_c,
+			&mut ws.eigen_scratch,
 			&mut ws.buf_a,
 		);
 		// E = P^{½} S^{½} P^{-½} in buf_d.
@@ -280,6 +295,8 @@ where
 			buf_d: B::Matrix::zeros(n, n),
 			eigenvectors: B::Matrix::zeros(n, n),
 			eigenvalues: B::Vector::zeros(n),
+			eigen_scratch: B::Matrix::create_eigen_scratch(n),
+			cholesky_scratch: B::Matrix::create_cholesky_scratch(n, n),
 		}
 	}
 
@@ -304,7 +321,11 @@ where
 		}
 		let mut vals = B::Vector::zeros(self.n);
 		let mut vecs = B::Matrix::zeros(self.n, self.n);
-		point.symmetric_eigen(&mut vals, &mut vecs);
+		point.symmetric_eigen(
+			&mut vals,
+			&mut vecs,
+			&mut B::Matrix::create_eigen_scratch(self.n),
+		);
 		vals.get(0) > T::zero()
 	}
 
@@ -328,8 +349,11 @@ where
 	fn project_point(&self, point: &Self::Point, result: &mut Self::Point) {
 		let mut ws = self.create_workspace(point);
 		Self::sym_into(point, &mut ws.buf_d);
-		ws.buf_d
-			.symmetric_eigen(&mut ws.eigenvalues, &mut ws.eigenvectors);
+		ws.buf_d.symmetric_eigen(
+			&mut ws.eigenvalues,
+			&mut ws.eigenvectors,
+			&mut ws.eigen_scratch,
+		);
 		let floor = T::EPSILON * ws.eigenvalues.get(self.n - 1).max(T::one());
 		ws.eigenvalues.map_mut(|l| l.max(floor));
 		ws.buf_a.scale_columns(&ws.eigenvectors, &ws.eigenvalues);
@@ -364,8 +388,8 @@ where
 		v: &Self::TangentVector,
 		ws: &mut Self::Workspace,
 	) -> T {
-		Self::solve(point, u, &mut ws.buf_a);
-		Self::solve(point, v, &mut ws.buf_b);
+		Self::solve(point, u, &mut ws.buf_a, &mut ws.cholesky_scratch);
+		Self::solve(point, v, &mut ws.buf_b, &mut ws.cholesky_scratch);
 		ws.buf_a.transpose_into(&mut ws.buf_c);
 		ws.buf_c.frobenius_dot(&ws.buf_b)
 	}
@@ -380,7 +404,7 @@ where
 		result: &mut Self::Point,
 		ws: &mut Self::Workspace,
 	) {
-		Self::solve(point, tangent, &mut ws.buf_a);
+		Self::solve(point, tangent, &mut ws.buf_a, &mut ws.cholesky_scratch);
 		result.copy_from(point);
 		result.add_assign(tangent);
 		result.gemm(
@@ -417,6 +441,7 @@ where
 			&mut ws.eigenvalues,
 			&mut ws.eigenvectors,
 			&mut ws.buf_c,
+			&mut ws.eigen_scratch,
 			&mut ws.buf_a,
 		);
 		Self::congruence(&ws.sqrt, &ws.buf_a, &mut ws.buf_c, result);

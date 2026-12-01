@@ -36,6 +36,7 @@ pyo3 = "0.30"
 numpy = "0.30"
 
 # Testing and benchmarking
+allocation-counter = "0.8"
 approx = "0.5"
 criterion = { version = "0.8", features = ["html_reports"] }
 

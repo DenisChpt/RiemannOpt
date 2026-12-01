@@ -334,10 +334,20 @@ where
 
 		let mut cos = B::Vector::zeros(p);
 		let (mut u, mut vt) = (B::Matrix::zeros(p, p), B::Matrix::zeros(p, p));
-		xty.svd(&mut u, &mut cos, &mut vt);
+		xty.svd(
+			&mut u,
+			&mut cos,
+			&mut vt,
+			&mut B::Matrix::create_svd_scratch(p, p),
+		);
 		let mut sin = B::Vector::zeros(p);
 		let (mut u, mut vt) = (B::Matrix::zeros(self.n, p), B::Matrix::zeros(p, p));
-		residual.svd(&mut u, &mut sin, &mut vt);
+		residual.svd(
+			&mut u,
+			&mut sin,
+			&mut vt,
+			&mut B::Matrix::create_svd_scratch(self.n, p),
+		);
 
 		// Cosines are sorted decreasingly and sines increasingly by angle:
 		// pair the i-th largest cosine with the i-th smallest sine.

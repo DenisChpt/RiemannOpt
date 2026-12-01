@@ -55,7 +55,14 @@ pub fn eigenvalues(a: &Mat64) -> Vec<f64> {
 	let n = a.nrows();
 	let mut values = Vec64::zeros(n);
 	let mut vectors = Mat64::zeros(n, n);
-	riemannopt_core::linalg::DecompositionOps::symmetric_eigen(a, &mut values, &mut vectors);
+	let mut scratch =
+		<Mat64 as riemannopt_core::linalg::DecompositionOps<f64>>::create_eigen_scratch(n);
+	riemannopt_core::linalg::DecompositionOps::symmetric_eigen(
+		a,
+		&mut values,
+		&mut vectors,
+		&mut scratch,
+	);
 	(0..n).map(|i| values[i]).collect()
 }
 
