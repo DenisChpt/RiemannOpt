@@ -243,11 +243,10 @@ fn gradient_poincare_embedding() {
 // ──── PSD Cone (DerivativeChecker — vector tangent) ───────────────────────
 
 #[test]
-#[ignore = "NearestCorrelation::new panics on faer non-contiguous as_slice"]
 fn gradient_nearest_correlation() {
 	let n = 3;
 	let target = random_spd_matrix(n);
-	let problem = NearestCorrelation::<f64, B>::new(target, 1.0);
+	let problem = NearestCorrelation::<f64, B>::new(&target, 1.0);
 	let manifold = PSDCone::<f64, B>::new(n);
 	let mut point = manifold.allocate_point();
 	manifold.random_point(&mut point);
@@ -896,11 +895,10 @@ fn robust_pca_cg() {
 // ──── NearestCorrelation on PSD Cone ──────────────────────────────────────
 
 #[test]
-#[ignore = "NearestCorrelation::new panics on faer non-contiguous as_slice"]
 fn nearest_correlation_adam() {
 	let n = 3;
 	let target = random_spd_matrix(n);
-	let problem = NearestCorrelation::<f64, B>::new(target, 1.0);
+	let problem = NearestCorrelation::<f64, B>::new(&target, 1.0);
 	let manifold = PSDCone::<f64, B>::new(n);
 	let mut x0 = manifold.allocate_point();
 	manifold.random_point(&mut x0);

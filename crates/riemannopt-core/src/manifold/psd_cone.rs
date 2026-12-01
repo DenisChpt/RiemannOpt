@@ -1,8 +1,12 @@
 //! # Positive Semi-Definite Cone S⁺(n)
 //!
 //! The cone S⁺(n) of n×n symmetric positive semi-definite (PSD) matrices.
-//! Points are stored as packed vectors of size n(n+1)/2. Off-diagonal elements
-//! are scaled by √2 to preserve the Frobenius inner product.
+//!
+//! Points and tangent vectors are stored in the `svec` packing: the upper
+//! triangle, row by row, in a vector of size n(n+1)/2, with off-diagonal
+//! entries scaled by √2. The scaling makes `svec` an isometry,
+//! ⟨svec(A), svec(B)⟩ = ⟨A, B⟩_F, so Euclidean gradients written in `svec`
+//! coordinates are the `svec` of the matrix gradients.
 
 use num_traits::Float;
 use rand_distr::{Distribution, StandardNormal};
@@ -14,6 +18,54 @@ use crate::{
 	manifold::Manifold,
 	types::Scalar,
 };
+
+// ════════════════════════════════════════════════════════════════════════════
+//  svec packing
+// ════════════════════════════════════════════════════════════════════════════
+
+/// Position of the diagonal entry (i, i) of an n×n matrix in its `svec`.
+#[inline]
+pub const fn svec_diagonal_index(n: usize, i: usize) -> usize {
+	// Rows 0..i contribute n, n−1, …, n−i+1 entries.
+	i * n - i * (i.saturating_sub(1)) / 2
+}
+
+/// Packs the upper triangle of the symmetric matrix `mat` into `out`, row by
+/// row, scaling off-diagonal entries by √2.
+pub fn svec<T: Scalar, B: LinAlgBackend<T>>(mat: &B::Matrix, out: &mut B::Vector) {
+	let n = mat.nrows();
+	debug_assert_eq!(mat.ncols(), n);
+	debug_assert_eq!(VectorView::len(out), n * (n + 1) / 2);
+	let sqrt2 = <T as Scalar>::SQRT_2;
+	let mut idx = 0;
+	for i in 0..n {
+		*out.get_mut(idx) = mat.get(i, i);
+		idx += 1;
+		for j in i + 1..n {
+			*out.get_mut(idx) = mat.get(i, j) * sqrt2;
+			idx += 1;
+		}
+	}
+}
+
+/// Inverse of [`svec`]: unpacks `packed` into the symmetric matrix `out`.
+pub fn smat<T: Scalar, B: LinAlgBackend<T>>(packed: &B::Vector, out: &mut B::Matrix) {
+	let n = out.nrows();
+	debug_assert_eq!(out.ncols(), n);
+	debug_assert_eq!(VectorView::len(packed), n * (n + 1) / 2);
+	let inv_sqrt2 = <T as Scalar>::SQRT_2.recip();
+	let mut idx = 0;
+	for i in 0..n {
+		*out.get_mut(i, i) = packed.get(idx);
+		idx += 1;
+		for j in i + 1..n {
+			let value = packed.get(idx) * inv_sqrt2;
+			*out.get_mut(i, j) = value;
+			*out.get_mut(j, i) = value;
+			idx += 1;
+		}
+	}
+}
 
 // ════════════════════════════════════════════════════════════════════════════
 //  Workspace
@@ -85,37 +137,12 @@ impl<T: Scalar, B: LinAlgBackend<T>> PSDCone<T, B> {
 
 	#[inline]
 	fn vec_to_mat(&self, vec: &B::Vector, mat: &mut B::Matrix) {
-		let inv_sqrt2 = T::one() / <T as Scalar>::from_f64(std::f64::consts::SQRT_2);
-		let mut idx = 0;
-		for i in 0..self.n {
-			for j in i..self.n {
-				let val = vec.get(idx);
-				if i == j {
-					*mat.get_mut(i, i) = val;
-				} else {
-					let scaled = val * inv_sqrt2;
-					*mat.get_mut(i, j) = scaled;
-					*mat.get_mut(j, i) = scaled;
-				}
-				idx += 1;
-			}
-		}
+		smat::<T, B>(vec, mat);
 	}
 
 	#[inline]
 	fn mat_to_vec(&self, mat: &B::Matrix, vec: &mut B::Vector) {
-		let sqrt2 = <T as Scalar>::from_f64(std::f64::consts::SQRT_2);
-		let mut idx = 0;
-		for i in 0..self.n {
-			for j in i..self.n {
-				if i == j {
-					*vec.get_mut(idx) = mat.get(i, i);
-				} else {
-					*vec.get_mut(idx) = mat.get(i, j) * sqrt2;
-				}
-				idx += 1;
-			}
-		}
+		svec::<T, B>(mat, vec);
 	}
 
 	#[inline]
