@@ -16,8 +16,13 @@
 //! | Polak-Ribière    | ⟨g, y⟩ / ⟨g_prev, g_prev⟩        | ⟨z, y⟩ / ⟨g_prev, z_prev⟩            |
 //! | Hestenes-Stiefel | ⟨g, y⟩ / ⟨d_prev, y⟩             | ⟨z, y⟩ / ⟨d_prev, y⟩                 |
 //! | Dai-Yuan         | ⟨g, g⟩ / ⟨d_prev, y⟩             | ⟨g, z⟩ / ⟨d_prev, y⟩                 |
+//! | Liu-Storey       | ⟨g, y⟩ / −⟨d_prev, g_prev⟩       | ⟨z, y⟩ / −⟨d_prev, g_prev⟩           |
+//! | Hager-Zhang      | ⟨g, y⟩ / ⟨d_prev, y⟩ − 2‖y‖² ⟨d_prev, g⟩ / ⟨d_prev, y⟩² | ⟨z, y⟩ / ⟨d_prev, y⟩ − 2⟨y, P⁻¹y⟩ ⟨d_prev, g⟩ / ⟨d_prev, y⟩² |
 //!
 //! and the direction becomes d = −z + β·τ(d_prev) instead of d = −g + β·τ(d_prev).
+//! Each preconditioned formula is the original one in the coordinates
+//! x = Cx̂ with P⁻¹ = CCᵀ (ĝ = Cᵀg, d̂ = C⁻¹d), so scaling P by a constant
+//! leaves the iterates unchanged.
 //!
 //! Passing [`IdentityPreconditioner`] recovers the original algorithm with
 //! zero overhead.
@@ -51,21 +56,34 @@ use crate::{
 /// Conjugate gradient method variants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConjugateGradientMethod {
+	/// Fletcher–Reeves (1964).
 	FletcherReeves,
+	/// Polak–Ribière (1969), truncated at 0 with `use_pr_plus` (PR+).
 	PolakRibiere,
+	/// Hestenes–Stiefel (1952), truncated at 0.
 	HestenesStiefel,
+	/// Dai–Yuan (1999).
 	DaiYuan,
+	/// Hager–Zhang (2005).
 	HagerZhang,
+	/// Liu–Storey (1991), truncated at 0.
 	LiuStorey,
 }
 
 /// Configuration for the Conjugate Gradient solver.
 #[derive(Debug, Clone)]
 pub struct CGConfig<T: Scalar> {
+	/// The formula for β.
 	pub method: ConjugateGradientMethod,
+	/// Restart along −P⁻¹g every `restart_period` iterations; 0 never
+	/// restarts periodically.
 	pub restart_period: usize,
+	/// Truncate the Polak–Ribière β at 0 (PR+), which restores global
+	/// convergence (Gilbert & Nocedal, 1992).
 	pub use_pr_plus: bool,
+	/// Lower bound on β, if any.
 	pub min_beta: Option<T>,
+	/// Upper bound on β, if any.
 	pub max_beta: Option<T>,
 
 	// ── Line search parameters ───────────────────────────────────────
@@ -106,52 +124,74 @@ impl<T: Scalar> Default for CGConfig<T> {
 }
 
 impl<T: Scalar> CGConfig<T> {
+	/// The default configuration: Hestenes–Stiefel with Manopt's adaptive
+	/// Armijo line search.
 	pub fn new() -> Self {
 		Self::default()
 	}
 
+	/// The default configuration with Fletcher–Reeves.
 	pub fn fletcher_reeves() -> Self {
 		Self::new().with_method(ConjugateGradientMethod::FletcherReeves)
 	}
+	/// The default configuration with Polak–Ribière.
 	pub fn polak_ribiere() -> Self {
 		Self::new().with_method(ConjugateGradientMethod::PolakRibiere)
 	}
+	/// The default configuration with Hestenes–Stiefel.
 	pub fn hestenes_stiefel() -> Self {
 		Self::new().with_method(ConjugateGradientMethod::HestenesStiefel)
 	}
+	/// The default configuration with Dai–Yuan.
 	pub fn dai_yuan() -> Self {
 		Self::new().with_method(ConjugateGradientMethod::DaiYuan)
 	}
 
-	pub fn with_method(mut self, method: ConjugateGradientMethod) -> Self {
+	/// Sets [`method`](Self::method).
+	#[must_use]
+	pub const fn with_method(mut self, method: ConjugateGradientMethod) -> Self {
 		self.method = method;
 		self
 	}
-	pub fn with_restart_period(mut self, period: usize) -> Self {
+	/// Sets [`restart_period`](Self::restart_period).
+	#[must_use]
+	pub const fn with_restart_period(mut self, period: usize) -> Self {
 		self.restart_period = period;
 		self
 	}
-	pub fn with_pr_plus(mut self, use_pr_plus: bool) -> Self {
+	/// Sets [`use_pr_plus`](Self::use_pr_plus).
+	#[must_use]
+	pub const fn with_pr_plus(mut self, use_pr_plus: bool) -> Self {
 		self.use_pr_plus = use_pr_plus;
 		self
 	}
-	pub fn with_min_beta(mut self, min_beta: T) -> Self {
+	/// Sets [`min_beta`](Self::min_beta).
+	#[must_use]
+	pub const fn with_min_beta(mut self, min_beta: T) -> Self {
 		self.min_beta = Some(min_beta);
 		self
 	}
-	pub fn with_max_beta(mut self, max_beta: T) -> Self {
+	/// Sets [`max_beta`](Self::max_beta).
+	#[must_use]
+	pub const fn with_max_beta(mut self, max_beta: T) -> Self {
 		self.max_beta = Some(max_beta);
 		self
 	}
-	pub fn with_sufficient_decrease(mut self, c: T) -> Self {
+	/// Sets [`sufficient_decrease`](Self::sufficient_decrease).
+	#[must_use]
+	pub const fn with_sufficient_decrease(mut self, c: T) -> Self {
 		self.sufficient_decrease = c;
 		self
 	}
-	pub fn with_contraction_factor(mut self, rho: T) -> Self {
+	/// Sets [`contraction_factor`](Self::contraction_factor).
+	#[must_use]
+	pub const fn with_contraction_factor(mut self, rho: T) -> Self {
 		self.contraction_factor = rho;
 		self
 	}
-	pub fn with_ls_max_iterations(mut self, max: usize) -> Self {
+	/// Sets [`ls_max_iterations`](Self::ls_max_iterations).
+	#[must_use]
+	pub const fn with_ls_max_iterations(mut self, max: usize) -> Self {
 		self.ls_max_iterations = max;
 		self
 	}
@@ -164,30 +204,24 @@ pub struct ConjugateGradient<T: Scalar> {
 }
 
 impl<T: Scalar> ConjugateGradient<T> {
-	pub fn new(config: CGConfig<T>) -> Self {
+	/// Creates the solver.
+	pub const fn new(config: CGConfig<T>) -> Self {
 		Self { config }
 	}
 
+	/// Creates the solver with [`CGConfig::default`].
 	pub fn with_default_config() -> Self {
 		Self::new(CGConfig::default())
 	}
 }
 
 impl<T: Scalar> ConjugateGradient<T> {
-	/// β of the configured method. `z` is P⁻¹g (the gradient g itself
-	/// without preconditioner), `y` = g − τ(g_prev), `d_prev` = τ(d_prev) and
-	/// `prev_g_dot_z` = ⟨g_prev, z_prev⟩, all in T_x ℳ.
-	#[allow(clippy::too_many_arguments)]
+	/// β of the configured method, from the quantities of [`BetaTerms`].
 	fn beta<M: Manifold<T>>(
 		&self,
 		manifold: &M,
 		point: &M::Point,
-		z: &M::TangentVector,
-		y: &M::TangentVector,
-		d_prev: &M::TangentVector,
-		g_prev: &M::TangentVector,
-		g_dot_z: T,
-		prev_g_dot_z: T,
+		t: &BetaTerms<'_, M::TangentVector, T>,
 		man_ws: &mut M::Workspace,
 	) -> T {
 		let tiny = T::epsilon();
@@ -199,9 +233,12 @@ impl<T: Scalar> ConjugateGradient<T> {
 			}
 		};
 		let beta = match self.config.method {
-			ConjugateGradientMethod::FletcherReeves => ratio(g_dot_z, prev_g_dot_z),
+			ConjugateGradientMethod::FletcherReeves => ratio(t.g_dot_z, t.prev_g_dot_z),
 			ConjugateGradientMethod::PolakRibiere => {
-				let b = ratio(manifold.inner_product(point, z, y, man_ws), prev_g_dot_z);
+				let b = ratio(
+					manifold.inner_product(point, t.z, t.y, man_ws),
+					t.prev_g_dot_z,
+				);
 				if self.config.use_pr_plus {
 					b.max(T::zero())
 				} else {
@@ -209,34 +246,55 @@ impl<T: Scalar> ConjugateGradient<T> {
 				}
 			}
 			ConjugateGradientMethod::HestenesStiefel => ratio(
-				manifold.inner_product(point, z, y, man_ws),
-				manifold.inner_product(point, d_prev, y, man_ws),
+				manifold.inner_product(point, t.z, t.y, man_ws),
+				manifold.inner_product(point, t.d_prev, t.y, man_ws),
 			)
 			.max(T::zero()),
-			ConjugateGradientMethod::DaiYuan => {
-				ratio(g_dot_z, manifold.inner_product(point, d_prev, y, man_ws))
-			}
+			ConjugateGradientMethod::DaiYuan => ratio(
+				t.g_dot_z,
+				manifold.inner_product(point, t.d_prev, t.y, man_ws),
+			),
 			ConjugateGradientMethod::HagerZhang => {
-				// β = ⟨y − 2d ‖y‖²/⟨d, y⟩, z⟩ / ⟨d, y⟩ (Hager & Zhang, 2005)
-				let dy = manifold.inner_product(point, d_prev, y, man_ws);
+				// β = ⟨y, z⟩/⟨d, y⟩ − 2 ⟨y, P⁻¹y⟩ ⟨d, g⟩/⟨d, y⟩² (Hager & Zhang,
+				// 2005; preconditioned as in Hager & Zhang, 2013).
+				let dy = manifold.inner_product(point, t.d_prev, t.y, man_ws);
 				if Float::abs(dy) <= tiny {
 					T::zero()
 				} else {
-					let yy = manifold.inner_product(point, y, y, man_ws);
-					let zd = manifold.inner_product(point, z, d_prev, man_ws);
-					let zy = manifold.inner_product(point, z, y, man_ws);
-					(zy - <T as Scalar>::from_f64(2.0) * yy * zd / dy) / dy
+					let zy = manifold.inner_product(point, t.z, t.y, man_ws);
+					let dg = manifold.inner_product(point, t.d_prev, t.g, man_ws);
+					(zy - <T as Scalar>::from_f64(2.0) * t.y_dot_py * dg / dy) / dy
 				}
 			}
 			ConjugateGradientMethod::LiuStorey => ratio(
-				manifold.inner_product(point, z, y, man_ws),
-				-manifold.inner_product(point, g_prev, d_prev, man_ws),
+				manifold.inner_product(point, t.z, t.y, man_ws),
+				-manifold.inner_product(point, t.g_prev, t.d_prev, man_ws),
 			)
 			.max(T::zero()),
 		};
 		let beta = self.config.min_beta.map_or(beta, |m| beta.max(m));
 		self.config.max_beta.map_or(beta, |m| beta.min(m))
 	}
+}
+
+/// The quantities of the β formulas at the current point, all in T_x ℳ.
+struct BetaTerms<'a, V, T> {
+	/// z = P⁻¹g, or g without preconditioner.
+	z: &'a V,
+	/// The gradient g.
+	g: &'a V,
+	/// y = g − τ(g_prev).
+	y: &'a V,
+	/// The transported previous direction τ(d_prev).
+	d_prev: &'a V,
+	/// The transported previous gradient τ(g_prev).
+	g_prev: &'a V,
+	/// ⟨g, z⟩.
+	g_dot_z: T,
+	/// ⟨g_prev, z_prev⟩, computed at the previous point.
+	prev_g_dot_z: T,
+	/// ⟨y, P⁻¹y⟩, read by Hager–Zhang only.
+	y_dot_py: T,
 }
 
 impl<T: Scalar> Solver<T> for ConjugateGradient<T> {
@@ -257,6 +315,10 @@ impl<T: Scalar> Solver<T> for ConjugateGradient<T> {
 		}
 	}
 
+	#[expect(
+		clippy::too_many_lines,
+		reason = "the iteration follows the reference algorithm step by step"
+	)]
 	fn solve<M, P, Pre>(
 		&mut self,
 		problem: &P,
@@ -291,6 +353,8 @@ impl<T: Scalar> Solver<T> for ConjugateGradient<T> {
 		let mut scratch = manifold.allocate_tangent();
 		// P⁻¹g; only read when a preconditioner is active.
 		let mut z = manifold.allocate_tangent();
+		// P⁻¹y; only read by preconditioned Hager–Zhang.
+		let mut py = manifold.allocate_tangent();
 		let mut prob_ws = problem.create_workspace(manifold, &point);
 		let mut man_ws = manifold.create_workspace(&point);
 		let mut pre_ws = preconditioner.create_workspace(manifold, &point);
@@ -365,17 +429,34 @@ impl<T: Scalar> Solver<T> for ConjugateGradient<T> {
 				// scratch = y = g − τ(g_prev)
 				manifold.copy_tangent(&mut scratch, &gradient);
 				manifold.axpy_tangent(-T::one(), &prev_gradient, &mut scratch);
-				let beta = self.beta(
-					manifold,
-					&point,
-					z_ref,
-					&scratch,
-					&prev_direction,
-					&prev_gradient,
+				let y_dot_py = match (self.config.method, use_pre) {
+					(ConjugateGradientMethod::HagerZhang, true) => {
+						preconditioner.apply(
+							manifold,
+							&point,
+							&scratch,
+							&mut py,
+							&mut pre_ws,
+							&mut man_ws,
+						);
+						manifold.inner_product(&point, &scratch, &py, &mut man_ws)
+					}
+					(ConjugateGradientMethod::HagerZhang, false) => {
+						manifold.inner_product(&point, &scratch, &scratch, &mut man_ws)
+					}
+					_ => T::zero(),
+				};
+				let terms = BetaTerms {
+					z: z_ref,
+					g: &gradient,
+					y: &scratch,
+					d_prev: &prev_direction,
+					g_prev: &prev_gradient,
 					g_dot_z,
 					prev_g_dot_z,
-					&mut man_ws,
-				);
+					y_dot_py,
+				};
+				let beta = self.beta(manifold, &point, &terms, &mut man_ws);
 				manifold.axpy_tangent(beta, &prev_direction, &mut direction);
 			}
 			let mut slope = manifold.inner_product(&point, &gradient, &direction, &mut man_ws);

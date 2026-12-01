@@ -657,6 +657,50 @@ fn conjugate_gradient_with_jacobi_preconditioner() {
 	);
 }
 
+/// Each preconditioned β is the original formula in the coordinates of the
+/// preconditioner, so P⁻¹ = I/4 must leave every CG variant unchanged: after
+/// ten iterations the two runs agree to rounding (‖g‖² is computed as ⟨g, g⟩
+/// in one and (√⟨g, g⟩)² in the other, so they drift apart over many more).
+#[test]
+fn conjugate_gradient_is_invariant_under_constant_preconditioning() {
+	use riemannopt_core::solver::conjugate_gradient::ConjugateGradientMethod as Method;
+	let (problem, _, _) = badly_scaled_quadratic();
+	let manifold = Euclidean::<f64, B>::new(8);
+	let stop = stopping(10, 1e-14);
+	for method in [
+		Method::FletcherReeves,
+		Method::PolakRibiere,
+		Method::HestenesStiefel,
+		Method::DaiYuan,
+		Method::HagerZhang,
+		Method::LiuStorey,
+	] {
+		let config = CGConfig::new().with_method(method);
+		let plain = solve(
+			&mut ConjugateGradient::new(config.clone()),
+			&problem,
+			&manifold,
+			&Vec64::zeros(8),
+			&stop,
+		);
+		let mut quarter = JacobiPreconditioner::fixed(Vec64::from_fn(8, |_| 4.0));
+		let scaled = ConjugateGradient::new(config).solve(
+			&problem,
+			&manifold,
+			&Vec64::zeros(8),
+			&mut quarter,
+			&stop,
+		);
+		assert_eq!(plain.iterations, 10, "{method:?}");
+		assert_close(
+			&scaled.point,
+			&plain.point,
+			1e-10,
+			&format!("{method:?} with P⁻¹ = I/4"),
+		);
+	}
+}
+
 #[test]
 fn sgd_with_jacobi_preconditioner_takes_newton_steps() {
 	let (problem, diag, x_star) = badly_scaled_quadratic();
