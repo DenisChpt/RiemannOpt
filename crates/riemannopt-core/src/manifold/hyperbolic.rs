@@ -384,13 +384,23 @@ where
 		result.scale_mut(norm.recip());
 	}
 
-	/// d(x, y) = (2/√c) artanh(√c ‖(−x) ⊕ y‖), accurate for close points
-	/// unlike the arcosh formula.
+	/// d(x, y) = (1/√c) arcosh(1 + 2cδ/(αβ)), δ = ‖x − y‖², α = 1 − c‖x‖²,
+	/// β = 1 − c‖y‖², which equals (2/√c) artanh(√c ‖(−x) ⊕ y‖). With δ
+	/// summed entry by entry and arcosh(1 + z) evaluated through ln_1p, it
+	/// keeps its relative accuracy for close points, and allocates nothing.
 	fn distance(&self, x: &Self::Point, y: &Self::Point) -> T {
-		let mut w = B::Vector::zeros(self.n);
-		self.mobius_sub_from(x, y, &mut w);
-		let sqrt_c = Float::sqrt(self.c);
-		<T as Scalar>::from_f64(2.0) / sqrt_c * Float::atanh(sqrt_c * w.norm())
+		let c = self.c;
+		let alpha = T::one() - c * x.norm_squared();
+		let beta = T::one() - c * y.norm_squared();
+		// δ = ‖x − y‖² entry by entry: ‖x‖² + ‖y‖² − 2xᵀy cancels for close
+		// points.
+		let delta = VectorView::iter(x)
+			.zip(VectorView::iter(y))
+			.fold(T::zero(), |sum, (a, b)| sum + (a - b) * (a - b));
+		// arcosh(1 + z) = ln(1 + z + √(z(z + 2))), exact for small z.
+		let z = <T as Scalar>::from_f64(2.0) * c * delta / (alpha * beta);
+		let two = <T as Scalar>::from_f64(2.0);
+		Float::ln_1p(z + Float::sqrt(z * (z + two))) / Float::sqrt(c)
 	}
 
 	#[inline]
