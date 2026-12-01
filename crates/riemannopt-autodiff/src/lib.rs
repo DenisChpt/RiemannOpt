@@ -15,14 +15,12 @@
 //! * **[`AdSession`]** — user-facing API that owns pool + tape + grad pool.
 //!   Eagerly computes forward values and records ops for the backward pass.
 //! * **[`AutoDiffProblem`] / [`AutoDiffMatProblem`]** — implement
-//!   `Problem<T, M>` so any solver can optimise an AD-defined cost.
-//! * **[`Dual`]** — dual numbers for forward-mode AD (Hessian-vector
-//!   products via forward-over-reverse).
+//!   `Problem<T, M>` so any solver can optimise an AD-defined cost. Their
+//!   Hessian-vector products are central differences of the AD gradient.
 //!
 //! [`Problem`]: riemannopt_core::problem::Problem
 
 pub mod backward;
-pub mod dual;
 pub mod pool;
 pub mod problem;
 pub mod session;
@@ -31,7 +29,6 @@ pub mod var;
 
 // ── Public re-exports ────────────────────────────────────────────────
 
-pub use dual::Dual;
 pub use pool::BufferPool;
 pub use problem::{AutoDiffMatProblem, AutoDiffProblem};
 pub use session::AdSession;

@@ -21,7 +21,7 @@ use riemannopt_core::preconditioner::IdentityPreconditioner;
 use riemannopt_core::problem::Problem;
 use riemannopt_core::solver::{LBFGS, LBFGSConfig, SGD, SGDConfig, Solver, StoppingCriterion};
 
-use riemannopt_autodiff::{AdSession, AutoDiffMatProblem, AutoDiffProblem, SVar, VVar};
+use riemannopt_autodiff::{AdSession, AutoDiffMatProblem, AutoDiffProblem, MVar, SVar, VVar};
 
 type B = FaerBackend;
 type Vec64 = <B as LinAlgBackend<f64>>::Vector;
@@ -451,7 +451,7 @@ fn backward_mat_vec() {
 
 #[test]
 fn backward_trace_m() {
-	// f(X) = tr(X^T A X) where X is the input matrix
+	// f(X) = tr(AX), ∇f = Aᵀ
 	let n = 3;
 	let a = random_spd_matrix(n);
 	let x = random_matrix(n, n);
@@ -459,17 +459,8 @@ fn backward_trace_m() {
 	let mut session = AdSession::<f64, B>::new();
 	let xm = session.input_matrix(&x);
 	let am = session.constant_matrix(&a);
-	let atx = session.mat_mul(am, xm);
-	let xtax = session.mat_mul(xm, atx);
-	// Note: mat_mul for xm uses transpose implicitly via the chain
-	// Actually, we need X^T * A * X. Let's do it differently.
-	// f(X) = tr(A X) which is simpler: df/dX = A^T
-	session.reset();
-	let xm = session.input_matrix(&x);
-	let am = session.constant_matrix(&a);
 	let prod = session.mat_mul(am, xm);
 	let loss = session.trace_m(prod);
-	let cost = session.scalar_value(loss);
 	session.backward(loss);
 	let grad = session.gradient_matrix(xm);
 
@@ -1217,4 +1208,101 @@ fn edge_case_large_graph() {
 	);
 	assert_relative_eq!(cost, 100.0, epsilon = 1e-10);
 	assert_relative_eq!(VectorView::get(&grad, 0), 100.0, epsilon = 1e-10);
+}
+
+// ════════════════════════════════════════════════════════════════════════
+//  Matrix operations and Hessians
+// ════════════════════════════════════════════════════════════════════════
+
+/// Central finite-difference gradient of a scalar function of a matrix.
+fn fd_gradient_matrix(f: impl Fn(&Mat64) -> f64, x: &Mat64) -> Mat64 {
+	let h = 1e-6;
+	Mat64::from_fn(x.nrows(), x.ncols(), |i, j| {
+		let mut plus = x.clone();
+		*MatrixOps::get_mut(&mut plus, i, j) += h;
+		let mut minus = x.clone();
+		*MatrixOps::get_mut(&mut minus, i, j) -= h;
+		(f(&plus) - f(&minus)) / (2.0 * h)
+	})
+}
+
+/// f(X) = ⟨C, (tr(X)·(AX − X) − X·X)ᵀ⟩ + ⟨X, X⟩ exercises every matrix
+/// operation, a repeated operand and a scalar factor depending on X.
+#[test]
+fn backward_matrix_operations_match_finite_differences() {
+	let n = 4;
+	let (a, c, x) = (
+		random_matrix(n, n),
+		random_matrix(n, n),
+		random_matrix(n, n),
+	);
+	let build = |s: &mut AdSession<f64, B>, xm: MVar| {
+		let am = s.constant_matrix(&a);
+		let cm = s.constant_matrix(&c);
+		let ax = s.mat_mul(am, xm);
+		let diff = s.sub_m(ax, xm);
+		let tr = s.trace_m(xm);
+		let scaled = s.scale_m(tr, diff);
+		let xx = s.mat_mul(xm, xm);
+		let neg = s.neg_m(xx);
+		let sum = s.add_m(scaled, neg);
+		let t = s.transpose_m(sum);
+		let first = s.frob_dot(cm, t);
+		let second = s.frob_dot(xm, xm);
+		s.add_s(first, second)
+	};
+	let value = |x: &Mat64| {
+		let mut s = AdSession::<f64, B>::new();
+		let xm = s.input_matrix(x);
+		let loss = build(&mut s, xm);
+		s.scalar_value(loss)
+	};
+	let mut session = AdSession::<f64, B>::new();
+	let xm = session.input_matrix(&x);
+	let loss = build(&mut session, xm);
+	session.backward(loss);
+	let grad = session.gradient_matrix(xm).clone();
+	let fd = fd_gradient_matrix(value, &x);
+	let err = frob_diff(&grad, &fd) / (1.0 + frob_diff(&fd, &Mat64::zeros(n, n)));
+	assert!(err < 1e-8, "relative error {err:e}");
+}
+
+/// The Hessian-vector product of the autodiff adapters (central differences
+/// of the exact AD gradient) passes the finite-difference Hessian check.
+#[test]
+fn autodiff_hessians_pass_the_derivative_check() {
+	use riemannopt_core::problem::check::hessian_error;
+	let n = 5;
+	let a = random_spd_matrix(n);
+	let sphere = Sphere::<f64, B>::new(n);
+	let problem = AutoDiffProblem::<f64, B, _>::new(move |s, x| {
+		let am = s.constant_matrix(&a);
+		let ax = s.mat_vec(am, x);
+		s.dot(x, ax)
+	});
+	let mut point = sphere.allocate_point();
+	let mut direction = sphere.allocate_tangent();
+	with_rng(|rng| {
+		sphere.random_point(rng, &mut point);
+		sphere.random_tangent(&point, rng, &mut direction);
+	});
+	let err = hessian_error(&problem, &sphere, &point, &direction);
+	assert!(err < 1e-6, "vector problem: Hessian relative error {err:e}");
+
+	let (rows, cols) = (5, 2);
+	let b = random_spd_matrix(rows);
+	let stiefel = Stiefel::<f64, B>::new(rows, cols);
+	let mat_problem = AutoDiffMatProblem::<f64, B, _>::new(move |s, x| {
+		let bm = s.constant_matrix(&b);
+		let bx = s.mat_mul(bm, x);
+		s.frob_dot(x, bx)
+	});
+	let mut x = stiefel.allocate_point();
+	let mut v = stiefel.allocate_tangent();
+	with_rng(|rng| {
+		stiefel.random_point(rng, &mut x);
+		stiefel.random_tangent(&x, rng, &mut v);
+	});
+	let err = hessian_error(&mat_problem, &stiefel, &x, &v);
+	assert!(err < 1e-6, "matrix problem: Hessian relative error {err:e}");
 }

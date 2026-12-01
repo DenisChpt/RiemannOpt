@@ -23,6 +23,6 @@ pub mod prelude {
 	// Autodiff (optional)
 	#[cfg(feature = "autodiff")]
 	pub use riemannopt_autodiff::{
-		AdSession, AutoDiffMatProblem, AutoDiffProblem, Dual, MVar, SVar, Tape, VVar,
+		AdSession, AutoDiffMatProblem, AutoDiffProblem, MVar, SVar, Tape, VVar,
 	};
 }
