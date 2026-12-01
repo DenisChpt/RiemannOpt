@@ -22,20 +22,20 @@ categories = ["mathematics", "science", "algorithms"]
 [workspace.dependencies]
 # Linear algebra backends
 faer = "0.24"
-nalgebra = "0.34"
+nalgebra = "0.35"
 
 # Numerics
 num-traits = "0.2"
 rand = "0.10"
 rand_distr = "0.6"
-rayon = "1.11"
+rayon = "1.12"
 
 # Error handling
 thiserror = "2.0"
 
 # Python bindings
-pyo3 = "0.28"
-numpy = "0.28"
+pyo3 = "0.30"
+numpy = "0.30"
 
 # Testing and benchmarking
 approx = "0.5"

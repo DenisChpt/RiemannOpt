@@ -14,7 +14,7 @@ crate-type = ["cdylib"]
 [dependencies]
 riemannopt-core = { path = "../riemannopt-core", features = ["faer-backend"] }
 riemannopt-autodiff = { path = "../riemannopt-autodiff" }
-pyo3 = { workspace = true, features = ["extension-module"] }
+pyo3 = { workspace = true }
 numpy = { workspace = true }
 
 [lints.rust]
