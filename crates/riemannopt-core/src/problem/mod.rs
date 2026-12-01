@@ -15,6 +15,7 @@
 
 pub mod check;
 pub mod euclidean;
+pub mod finite_difference;
 pub mod fixed_rank;
 pub mod grassmann;
 pub mod hyperbolic;
@@ -81,24 +82,20 @@ pub trait Problem<T: Scalar, M: Manifold<T>>: Debug {
 		c
 	}
 
-	/// Computes the Riemannian Hessian-vector product Hess f(x)\[ξ\] in-place.
+	/// Computes the Riemannian Hessian-vector product Hess f(x)\[ξ\] in place.
 	///
-	/// Required only by second-order solvers.
-	/// Default panics at runtime.
-	#[inline]
+	/// Used by the second-order solvers and the Hessian-based
+	/// preconditioners. Problems without a convenient closed form can use
+	/// [`FiniteDifferenceHessian`](finite_difference::FiniteDifferenceHessian).
 	fn riemannian_hessian_vector_product(
 		&self,
-		_manifold: &M,
-		_point: &M::Point,
-		_vector: &M::TangentVector,
-		_result: &mut M::TangentVector,
-		_ws: &mut Self::Workspace,
-		_manifold_ws: &mut M::Workspace,
-	) {
-		unimplemented!(
-			"Hessian-vector product not implemented. Override for second-order solvers."
-		);
-	}
+		manifold: &M,
+		point: &M::Point,
+		vector: &M::TangentVector,
+		result: &mut M::TangentVector,
+		ws: &mut Self::Workspace,
+		manifold_ws: &mut M::Workspace,
+	);
 }
 
 // ════════════════════════════════════════════════════════════════════════════

@@ -184,6 +184,9 @@ pub struct RobustPCAWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	egrad: B::Matrix,
 	tmp_np: B::Matrix,
 	wty: B::Matrix,
+	vtd: B::Matrix,
+	d_residual: B::Matrix,
+	ehvp: B::Matrix,
 	_phantom: PhantomData<T>,
 }
 
@@ -228,6 +231,9 @@ where
 			egrad: B::Matrix::zeros(n, p),
 			tmp_np: B::Matrix::zeros(n, p),
 			wty: B::Matrix::zeros(m, p),
+			vtd: B::Matrix::zeros(p, m),
+			d_residual: B::Matrix::zeros(n, m),
+			ehvp: B::Matrix::zeros(n, p),
 			_phantom: PhantomData,
 		}
 	}
@@ -272,6 +278,75 @@ where
 		self.compute_egrad(point, ws);
 		manifold.euclidean_to_riemannian_gradient(point, &ws.egrad, gradient, manifold_ws);
 		cost
+	}
+
+	/// Hessian of the extension ½‖D‖² − ½ tr(YᵀDDᵀY) + μ Σ ψ_δ(R), whose
+	/// gradient is the one above: with R = D − YYᵀD, Ψ' = ψ'_δ(R) and
+	/// dΨ' = ψ''_δ(R) ⊙ dR, dR = −(V YᵀD + Y VᵀD),
+	///
+	/// ```text
+	/// ∇²f[V] = −DDᵀV − μ (dΨ' DᵀY + Ψ' DᵀV + D dΨ'ᵀ Y + D Ψ'ᵀ V).
+	/// ```
+	fn riemannian_hessian_vector_product(
+		&self,
+		manifold: &M,
+		point: &M::Point,
+		vector: &M::TangentVector,
+		result: &mut M::TangentVector,
+		ws: &mut Self::Workspace,
+		manifold_ws: &mut M::Workspace,
+	) {
+		self.compute_residual(point, ws);
+		// Leaves Ψ' in ws.residual when μ > 0.
+		self.compute_egrad(point, ws);
+		ws.vtd
+			.gemm_at(T::one(), vector.as_view(), self.data.as_view(), T::zero());
+		ws.ehvp
+			.gemm_bt(-T::one(), self.data.as_view(), ws.vtd.as_view(), T::zero());
+		if self.mu > T::zero() {
+			let inv_delta = self.huber_delta.recip();
+			ws.d_residual
+				.gemm(-T::one(), vector.as_view(), ws.ytd.as_view(), T::zero());
+			ws.d_residual
+				.gemm(-T::one(), point.as_view(), ws.vtd.as_view(), T::one());
+			// ψ''_δ(R) = 1/δ where |R| < δ, that is where |Ψ'| < 1, else 0.
+			for j in 0..ws.d_residual.ncols() {
+				let slopes = ws.residual.column_as_slice(j);
+				let d = ws.d_residual.column_as_mut_slice(j);
+				for (d, &slope) in d.iter_mut().zip(slopes) {
+					*d = if slope.abs() < T::one() {
+						*d * inv_delta
+					} else {
+						T::zero()
+					};
+				}
+			}
+			let mu = self.mu;
+			ws.ehvp
+				.gemm_bt(-mu, ws.d_residual.as_view(), ws.ytd.as_view(), T::one());
+			ws.ehvp
+				.gemm_bt(-mu, ws.residual.as_view(), ws.vtd.as_view(), T::one());
+			ws.wty.gemm_at(
+				T::one(),
+				ws.d_residual.as_view(),
+				point.as_view(),
+				T::zero(),
+			);
+			ws.ehvp
+				.gemm(-mu, self.data.as_view(), ws.wty.as_view(), T::one());
+			ws.wty
+				.gemm_at(T::one(), ws.residual.as_view(), vector.as_view(), T::zero());
+			ws.ehvp
+				.gemm(-mu, self.data.as_view(), ws.wty.as_view(), T::one());
+		}
+		manifold.euclidean_to_riemannian_hessian(
+			point,
+			&ws.egrad,
+			&ws.ehvp,
+			vector,
+			result,
+			manifold_ws,
+		);
 	}
 }
 

@@ -200,6 +200,19 @@ impl ICAContrast {
 			Self::Kurtosis => u * u * u,
 		}
 	}
+
+	/// The second derivative G''(u).
+	#[inline]
+	pub fn g_second<T: Scalar>(self, u: T) -> T {
+		match self {
+			Self::LogCosh => {
+				let t = u.tanh();
+				T::one() - t * t
+			}
+			Self::Exp => (T::one() - u * u) * (-(u * u) * <T as Scalar>::from_f64(0.5)).exp(),
+			Self::Kurtosis => <T as Scalar>::from_f64(3.0) * u * u,
+		}
+	}
 }
 
 /// ICA with orthonormal demixing vectors (FastICA's objective, Hyvärinen
@@ -241,7 +254,9 @@ impl<T: Scalar, B: LinAlgBackend<T>> OrthogonalICA<T, B> {
 /// Workspace of [`OrthogonalICA`].
 pub struct ICAWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	wtx: B::Matrix,
+	vtx: B::Matrix,
 	egrad: B::Matrix,
+	ehvp: B::Matrix,
 	_phantom: PhantomData<T>,
 }
 
@@ -259,7 +274,9 @@ where
 		let n = proto_point.nrows();
 		ICAWorkspace {
 			wtx: B::Matrix::zeros(p, m),
+			vtx: B::Matrix::zeros(p, m),
 			egrad: B::Matrix::zeros(n, p),
+			ehvp: B::Matrix::zeros(n, p),
 			_phantom: PhantomData,
 		}
 	}
@@ -325,6 +342,50 @@ where
 		);
 		manifold.euclidean_to_riemannian_gradient(point, &ws.egrad, gradient, manifold_ws);
 		cost
+	}
+	/// ∇²f(W)\[V\] = −(1/m) X (G''(WᵀX) ⊙ VᵀX)ᵀ.
+	fn riemannian_hessian_vector_product(
+		&self,
+		manifold: &M,
+		point: &M::Point,
+		vector: &M::TangentVector,
+		result: &mut M::TangentVector,
+		ws: &mut Self::Workspace,
+		manifold_ws: &mut M::Workspace,
+	) {
+		let p = point.ncols();
+		let m = self.data.ncols();
+		ws.wtx
+			.gemm_at(T::one(), point.as_view(), self.data.as_view(), T::zero());
+		ws.vtx
+			.gemm_at(T::one(), vector.as_view(), self.data.as_view(), T::zero());
+		for k in 0..p {
+			for j in 0..m {
+				let s = ws.wtx.get(k, j);
+				*ws.vtx.get_mut(k, j) = self.contrast.g_second(s) * ws.vtx.get(k, j);
+				*ws.wtx.get_mut(k, j) = self.contrast.g_prime(s);
+			}
+		}
+		ws.egrad.gemm_bt(
+			-self.inv_m,
+			self.data.as_view(),
+			ws.wtx.as_view(),
+			T::zero(),
+		);
+		ws.ehvp.gemm_bt(
+			-self.inv_m,
+			self.data.as_view(),
+			ws.vtx.as_view(),
+			T::zero(),
+		);
+		manifold.euclidean_to_riemannian_hessian(
+			point,
+			&ws.egrad,
+			&ws.ehvp,
+			vector,
+			result,
+			manifold_ws,
+		);
 	}
 }
 

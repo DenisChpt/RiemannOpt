@@ -12,6 +12,7 @@
 
 use num_traits::Float;
 
+use super::finite_difference::{FiniteDifferenceHessian, FiniteDifferenceWorkspace};
 use crate::{
 	linalg::{LinAlgBackend, RealScalar, VectorOps, VectorView},
 	manifold::{Hyperbolic, Manifold},
@@ -94,23 +95,26 @@ where
 	T: Scalar + Float,
 	B: LinAlgBackend<T>,
 {
-	type Workspace = PoincareWorkspace<T, B>;
+	type Workspace = FiniteDifferenceWorkspace<PoincareWorkspace<T, B>, T, Hyperbolic<T, B>>;
 
 	fn create_workspace(
 		&self,
-		_manifold: &Hyperbolic<T, B>,
+		manifold: &Hyperbolic<T, B>,
 		proto_point: &B::Vector,
 	) -> Self::Workspace {
 		let n = VectorView::len(proto_point);
-		PoincareWorkspace {
-			egrad: B::Vector::zeros(n),
-			dist_grad: B::Vector::zeros(n),
-			negative_distances: vec![T::zero(); self.negatives.len()],
+		FiniteDifferenceWorkspace {
+			problem: PoincareWorkspace {
+				egrad: B::Vector::zeros(n),
+				dist_grad: B::Vector::zeros(n),
+				negative_distances: vec![T::zero(); self.negatives.len()],
+			},
+			hessian: FiniteDifferenceHessian::new(manifold),
 		}
 	}
 
 	fn cost(&self, point: &B::Vector, ws: &mut Self::Workspace, _manifold_ws: &mut B::Vector) -> T {
-		self.evaluate(point, ws, false)
+		self.evaluate(point, &mut ws.problem, false)
 	}
 
 	fn riemannian_gradient(
@@ -139,9 +143,26 @@ where
 			self.space.curvature(),
 			"solved on another space"
 		);
-		let cost = self.evaluate(point, ws, true);
-		manifold.euclidean_to_riemannian_gradient(point, &ws.egrad, gradient, manifold_ws);
+		let cost = self.evaluate(point, &mut ws.problem, true);
+		manifold.euclidean_to_riemannian_gradient(point, &ws.problem.egrad, gradient, manifold_ws);
 		cost
+	}
+
+	/// By central differences of the gradient.
+	fn riemannian_hessian_vector_product(
+		&self,
+		manifold: &Hyperbolic<T, B>,
+		point: &B::Vector,
+		vector: &B::Vector,
+		result: &mut B::Vector,
+		ws: &mut Self::Workspace,
+		manifold_ws: &mut B::Vector,
+	) {
+		let FiniteDifferenceWorkspace { problem, hessian } = ws;
+		hessian.apply(manifold, point, vector, result, manifold_ws, |x, g, mws| {
+			self.evaluate(x, problem, true);
+			manifold.euclidean_to_riemannian_gradient(x, &problem.egrad, g, mws);
+		});
 	}
 }
 
@@ -360,25 +381,28 @@ where
 	T: Scalar + Float,
 	B: LinAlgBackend<T>,
 {
-	type Workspace = HyperbolicLRWorkspace<T, B>;
+	type Workspace = FiniteDifferenceWorkspace<HyperbolicLRWorkspace<T, B>, T, Hyperbolic<T, B>>;
 
 	fn create_workspace(
 		&self,
-		_manifold: &Hyperbolic<T, B>,
+		manifold: &Hyperbolic<T, B>,
 		proto_point: &B::Vector,
 	) -> Self::Workspace {
 		let n = VectorView::len(proto_point);
-		HyperbolicLRWorkspace {
-			egrad: B::Vector::zeros(n),
-			neg_p: B::Vector::zeros(n),
-			w: B::Vector::zeros(n),
-			grad_w: B::Vector::zeros(n),
-			_phantom: std::marker::PhantomData,
+		FiniteDifferenceWorkspace {
+			problem: HyperbolicLRWorkspace {
+				egrad: B::Vector::zeros(n),
+				neg_p: B::Vector::zeros(n),
+				w: B::Vector::zeros(n),
+				grad_w: B::Vector::zeros(n),
+				_phantom: std::marker::PhantomData,
+			},
+			hessian: FiniteDifferenceHessian::new(manifold),
 		}
 	}
 
 	fn cost(&self, point: &B::Vector, ws: &mut Self::Workspace, _manifold_ws: &mut B::Vector) -> T {
-		self.evaluate(point, ws, false)
+		self.evaluate(point, &mut ws.problem, false)
 	}
 
 	fn riemannian_gradient(
@@ -394,8 +418,8 @@ where
 			self.space.curvature(),
 			"solved on another space"
 		);
-		self.evaluate(point, ws, true);
-		manifold.euclidean_to_riemannian_gradient(point, &ws.egrad, result, manifold_ws);
+		self.evaluate(point, &mut ws.problem, true);
+		manifold.euclidean_to_riemannian_gradient(point, &ws.problem.egrad, result, manifold_ws);
 	}
 
 	fn cost_and_gradient(
@@ -411,8 +435,25 @@ where
 			self.space.curvature(),
 			"solved on another space"
 		);
-		let cost = self.evaluate(point, ws, true);
-		manifold.euclidean_to_riemannian_gradient(point, &ws.egrad, gradient, manifold_ws);
+		let cost = self.evaluate(point, &mut ws.problem, true);
+		manifold.euclidean_to_riemannian_gradient(point, &ws.problem.egrad, gradient, manifold_ws);
 		cost
+	}
+
+	/// By central differences of the gradient.
+	fn riemannian_hessian_vector_product(
+		&self,
+		manifold: &Hyperbolic<T, B>,
+		point: &B::Vector,
+		vector: &B::Vector,
+		result: &mut B::Vector,
+		ws: &mut Self::Workspace,
+		manifold_ws: &mut B::Vector,
+	) {
+		let FiniteDifferenceWorkspace { problem, hessian } = ws;
+		hessian.apply(manifold, point, vector, result, manifold_ws, |x, g, mws| {
+			self.evaluate(x, problem, true);
+			manifold.euclidean_to_riemannian_gradient(x, &problem.egrad, g, mws);
+		});
 	}
 }

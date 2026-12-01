@@ -251,7 +251,7 @@ fn orthogonal_ica() {
 	check_problem(
 		&Stiefel::<f64, B>::new(4, 2),
 		|rng| OrthogonalICA::<f64, B>::new(random_matrix(rng, 4, 30), ICAContrast::LogCosh),
-		false,
+		true,
 	);
 }
 
@@ -280,7 +280,7 @@ fn robust_pca() {
 	check_problem(
 		&Grassmann::<f64, B>::new(5, 2),
 		|rng| RobustPCA::<f64, B>::new(random_matrix(rng, 5, 12), 0.5, 0.3),
-		false,
+		true,
 	);
 }
 
@@ -305,7 +305,7 @@ fn oblique_ica() {
 	check_problem(
 		&Oblique::<f64, B>::new(4, 3),
 		|rng| ObliqueICA::<f64, B>::new(random_matrix(rng, 4, 25), ICAContrast::LogCosh),
-		false,
+		true,
 	);
 }
 
@@ -322,7 +322,7 @@ fn phase_retrieval() {
 			});
 			PhaseRetrieval::<f64, B>::new(a, intensities)
 		},
-		false,
+		true,
 	);
 }
 
@@ -333,7 +333,7 @@ fn frechet_mean() {
 	check_spd_problem(
 		3,
 		|rng| FrechetMean::<f64, B>::uniform((0..4).map(|_| random_spd(rng, 3)).collect()),
-		false,
+		true,
 	);
 }
 
@@ -402,7 +402,7 @@ fn poincare_embedding() {
 					points_in_ball(rng, 3, 3, 0.8),
 				)
 			},
-			false,
+			true,
 		);
 	}
 }
@@ -425,7 +425,7 @@ fn hyperbolic_logistic_regression() {
 					0.1,
 				)
 			},
-			false,
+			true,
 		);
 	}
 }
@@ -493,7 +493,7 @@ fn pose_estimation() {
 	check_problem(
 		&Product::new(Stiefel::<f64, B>::new(3, 3), Euclidean::<f64, B>::new(3)),
 		|rng| PoseEstimation::<f64, B>::uniform(random_matrix(rng, 3, 7), random_matrix(rng, 3, 7)),
-		false,
+		true,
 	);
 }
 
@@ -502,6 +502,6 @@ fn coupled_factorization() {
 	check_problem(
 		&Product::new(Stiefel::<f64, B>::new(5, 2), Stiefel::<f64, B>::new(4, 2)),
 		|rng| CoupledFactorization::<f64, B>::new(random_matrix(rng, 5, 4), random_vector(rng, 2)),
-		false,
+		true,
 	);
 }

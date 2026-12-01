@@ -7,6 +7,7 @@
 
 use std::marker::PhantomData;
 
+use super::finite_difference::{FiniteDifferenceHessian, FiniteDifferenceWorkspace};
 use crate::{
 	linalg::{
 		DecompositionOps, LinAlgBackend, MatrixOps, MatrixView, RealScalar, VectorOps, VectorView,
@@ -78,13 +79,16 @@ where
 	T: Scalar + num_traits::Float,
 	B: LinAlgBackend<T>,
 {
-	type Workspace = FrechetMeanWorkspace<T, B>;
+	type Workspace = FiniteDifferenceWorkspace<FrechetMeanWorkspace<T, B>, T, SPD<T, B>>;
 
-	fn create_workspace(&self, _manifold: &SPD<T, B>, proto_point: &B::Matrix) -> Self::Workspace {
+	fn create_workspace(&self, manifold: &SPD<T, B>, proto_point: &B::Matrix) -> Self::Workspace {
 		let n = MatrixView::nrows(proto_point);
-		FrechetMeanWorkspace {
-			log: B::Matrix::zeros(n, n),
-			_phantom: PhantomData,
+		FiniteDifferenceWorkspace {
+			problem: FrechetMeanWorkspace {
+				log: B::Matrix::zeros(n, n),
+				_phantom: PhantomData,
+			},
+			hessian: FiniteDifferenceHessian::new(manifold),
 		}
 	}
 
@@ -113,11 +117,54 @@ where
 		ws: &mut Self::Workspace,
 		manifold_ws: &mut SPDWorkspace<T, B>,
 	) {
+		self.gradient_into(manifold, point, result, &mut ws.problem.log, manifold_ws);
+	}
+
+	/// By central differences of the gradient, transported in parallel (the
+	/// identity vector transport of SPD would give the Euclidean derivative
+	/// of the gradient field): the closed form needs the Fréchet derivative
+	/// of the matrix logarithm.
+	fn riemannian_hessian_vector_product(
+		&self,
+		manifold: &SPD<T, B>,
+		point: &B::Matrix,
+		vector: &B::Matrix,
+		result: &mut B::Matrix,
+		ws: &mut Self::Workspace,
+		manifold_ws: &mut SPDWorkspace<T, B>,
+	) {
+		let FiniteDifferenceWorkspace { problem, hessian } = ws;
+		hessian.apply_with(
+			manifold,
+			point,
+			vector,
+			result,
+			manifold_ws,
+			|from, to, v, out, mws| manifold.parallel_transport(from, to, v, out, mws),
+			|x, g, mws| self.gradient_into(manifold, x, g, &mut problem.log, mws),
+		);
+	}
+}
+
+impl<T, B> FrechetMean<T, B>
+where
+	T: Scalar + num_traits::Float,
+	B: LinAlgBackend<T>,
+{
+	/// grad f(P) = −Σᵢ wᵢ Log_P(Pᵢ), with `log` as scratch.
+	fn gradient_into(
+		&self,
+		manifold: &SPD<T, B>,
+		point: &B::Matrix,
+		result: &mut B::Matrix,
+		log: &mut B::Matrix,
+		manifold_ws: &mut SPDWorkspace<T, B>,
+	) {
 		manifold.load_frame(point, manifold_ws);
 		result.fill(T::zero());
 		for (pi, &wi) in self.matrices.iter().zip(&self.weights) {
-			manifold.log_in_frame(pi, &mut ws.log, manifold_ws);
-			result.mat_axpy(-wi, &ws.log, T::one());
+			manifold.log_in_frame(pi, log, manifold_ws);
+			result.mat_axpy(-wi, log, T::one());
 		}
 	}
 }

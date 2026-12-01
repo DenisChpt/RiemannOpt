@@ -192,7 +192,9 @@ impl<T: Scalar, B: LinAlgBackend<T>> ObliqueICA<T, B> {
 /// Workspace of [`ObliqueICA`].
 pub struct ObliqueICAWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	wtx: B::Matrix,
+	vtx: B::Matrix,
 	egrad: B::Matrix,
+	ehvp: B::Matrix,
 	_phantom: PhantomData<T>,
 }
 
@@ -210,7 +212,9 @@ where
 		let n = proto_point.nrows();
 		ObliqueICAWorkspace {
 			wtx: B::Matrix::zeros(p, m),
+			vtx: B::Matrix::zeros(p, m),
 			egrad: B::Matrix::zeros(n, p),
+			ehvp: B::Matrix::zeros(n, p),
 			_phantom: PhantomData,
 		}
 	}
@@ -292,6 +296,50 @@ where
 		manifold.euclidean_to_riemannian_gradient(point, &ws.egrad, gradient, manifold_ws);
 		cost
 	}
+	/// ∇²f(W)\[V\] = −(1/m) X (G''(WᵀX) ⊙ VᵀX)ᵀ.
+	fn riemannian_hessian_vector_product(
+		&self,
+		manifold: &M,
+		point: &M::Point,
+		vector: &M::TangentVector,
+		result: &mut M::TangentVector,
+		ws: &mut Self::Workspace,
+		manifold_ws: &mut M::Workspace,
+	) {
+		let p = point.ncols();
+		let m = self.data.ncols();
+		ws.wtx
+			.gemm_at(T::one(), point.as_view(), self.data.as_view(), T::zero());
+		ws.vtx
+			.gemm_at(T::one(), vector.as_view(), self.data.as_view(), T::zero());
+		for k in 0..p {
+			for j in 0..m {
+				let s = ws.wtx.get(k, j);
+				*ws.vtx.get_mut(k, j) = self.contrast.g_second(s) * ws.vtx.get(k, j);
+				*ws.wtx.get_mut(k, j) = self.contrast.g_prime(s);
+			}
+		}
+		ws.egrad.gemm_bt(
+			-self.inv_m,
+			self.data.as_view(),
+			ws.wtx.as_view(),
+			T::zero(),
+		);
+		ws.ehvp.gemm_bt(
+			-self.inv_m,
+			self.data.as_view(),
+			ws.vtx.as_view(),
+			T::zero(),
+		);
+		manifold.euclidean_to_riemannian_hessian(
+			point,
+			&ws.egrad,
+			&ws.ehvp,
+			vector,
+			result,
+			manifold_ws,
+		);
+	}
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -343,7 +391,9 @@ impl<T: Scalar, B: LinAlgBackend<T>> PhaseRetrieval<T, B> {
 /// Workspace of [`PhaseRetrieval`].
 pub struct PhaseRetrievalWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	ax: B::Matrix,
+	av: B::Matrix,
 	egrad: B::Matrix,
+	ehvp: B::Matrix,
 	_phantom: PhantomData<T>,
 }
 
@@ -361,7 +411,9 @@ where
 		let p = proto_point.ncols();
 		PhaseRetrievalWorkspace {
 			ax: B::Matrix::zeros(m, p),
+			av: B::Matrix::zeros(m, p),
 			egrad: B::Matrix::zeros(n, p),
+			ehvp: B::Matrix::zeros(n, p),
 			_phantom: PhantomData,
 		}
 	}
@@ -440,6 +492,61 @@ where
 		);
 		manifold.euclidean_to_riemannian_gradient(point, &ws.egrad, gradient, manifold_ws);
 		quarter_inv_m * cost
+	}
+
+	/// ∇²f(X)\[V\] = (1/m) Aᵀ((3(AX)² − b) ⊙ AV), column by column.
+	fn riemannian_hessian_vector_product(
+		&self,
+		manifold: &M,
+		point: &M::Point,
+		vector: &M::TangentVector,
+		result: &mut M::TangentVector,
+		ws: &mut Self::Workspace,
+		manifold_ws: &mut M::Workspace,
+	) {
+		let m = self.measurements.nrows();
+		let p = point.ncols();
+		let three = <T as Scalar>::from_f64(3.0);
+		ws.ax.gemm(
+			T::one(),
+			self.measurements.as_view(),
+			point.as_view(),
+			T::zero(),
+		);
+		ws.av.gemm(
+			T::one(),
+			self.measurements.as_view(),
+			vector.as_view(),
+			T::zero(),
+		);
+		for j in 0..p {
+			for i in 0..m {
+				let aix = ws.ax.get(i, j);
+				let b = self.intensities.get(i);
+				*ws.av.get_mut(i, j) = (three * aix * aix - b) * ws.av.get(i, j);
+				*ws.ax.get_mut(i, j) = (aix * aix - b) * aix;
+			}
+		}
+		ws.egrad.gemm_at(
+			self.inv_m,
+			self.measurements.as_view(),
+			ws.ax.as_view(),
+			T::zero(),
+		);
+		ws.ehvp.gemm_at(
+			self.inv_m,
+			self.measurements.as_view(),
+			ws.av.as_view(),
+			T::zero(),
+		);
+		manifold.euclidean_to_riemannian_hessian(
+			point,
+			&ws.egrad,
+			&ws.ehvp,
+			vector,
+			result,
+			manifold_ws,
+		);
 	}
 }
 
