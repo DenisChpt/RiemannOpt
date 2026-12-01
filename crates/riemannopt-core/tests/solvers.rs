@@ -86,7 +86,6 @@ fn conjugate_gradient_minimises_rosenbrock() {
 }
 
 #[test]
-#[ignore = "the Rosenbrock Hessian is wrong"]
 fn trust_region_minimises_rosenbrock() {
 	let result = solve(
 		&mut TrustRegion::with_default_config(),
@@ -99,7 +98,6 @@ fn trust_region_minimises_rosenbrock() {
 }
 
 #[test]
-#[ignore = "the Rosenbrock Hessian is wrong"]
 fn newton_minimises_rosenbrock_from_nearby_point() {
 	let x0 = Vec64::from_slice(&[0.8, 0.7]);
 	let result = solve(

@@ -113,7 +113,6 @@ fn quadratic_cost_on_euclidean() {
 }
 
 #[test]
-#[ignore = "the Hessian adds 12a·xᵢ² to −4a(xᵢ₊₁ − xᵢ²) instead of 8a·xᵢ²"]
 fn rosenbrock() {
 	check_problem(
 		&Euclidean::<f64, B>::new(4),
@@ -143,7 +142,6 @@ fn ridge_regression() {
 }
 
 #[test]
-#[ignore = "softplus computes softplus(|t|), so the cost is wrong for negative margins"]
 fn logistic_regression() {
 	check_problem(
 		&Euclidean::<f64, B>::new(4),

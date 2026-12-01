@@ -163,7 +163,7 @@ where
 		let n = VectorView::len(point);
 		let two = <T as Scalar>::from_f64(2.0);
 		let four = <T as Scalar>::from_f64(4.0);
-		let twelve = <T as Scalar>::from_f64(12.0);
+		let eight = <T as Scalar>::from_f64(8.0);
 
 		let egrad = &mut ws.egrad;
 		egrad.fill(T::zero());
@@ -182,8 +182,9 @@ where
 			let diff = xi1 - xi * xi;
 			let vi = vector.get(i);
 			let vi1 = vector.get(i + 1);
+			// ∂²/∂xᵢ² [a(xᵢ₊₁ − xᵢ²)² + (b − xᵢ)²] = −4a(xᵢ₊₁ − xᵢ²) + 8a·xᵢ² + 2
 			*result.get_mut(i) =
-				*result.get_mut(i) + (-four * self.a * diff + twelve * self.a * xi * xi + two) * vi;
+				*result.get_mut(i) + (-four * self.a * diff + eight * self.a * xi * xi + two) * vi;
 			*result.get_mut(i) = *result.get_mut(i) - four * self.a * xi * vi1;
 			*result.get_mut(i + 1) = *result.get_mut(i + 1) - four * self.a * xi * vi;
 			*result.get_mut(i + 1) = *result.get_mut(i + 1) + two * self.a * vi1;
@@ -513,7 +514,10 @@ where
 
 /// Binary logistic regression with ℓ₂ regularization.
 ///
-/// f(w) = (1/m) Σᵢ log(1 + exp(−yᵢ · xᵢᵀw)) + (λ/2) ‖w‖²
+/// f(w) = (1/m) Σᵢ log(1 + exp(−yᵢ · xᵢᵀw)) + (λ/2) ‖w‖², with labels yᵢ ∈ {−1, +1}.
+///
+/// ∇f(w) = −(1/m) Σᵢ σ(−zᵢ) yᵢ xᵢ + λw and
+/// ∇²f(w) = (1/m) Σᵢ σ(zᵢ)σ(−zᵢ) yᵢ² xᵢxᵢᵀ + λI, where zᵢ = yᵢ xᵢᵀw.
 #[derive(Debug, Clone)]
 pub struct LogisticRegression<T: Scalar, B: LinAlgBackend<T>> {
 	pub x: B::Matrix,
@@ -548,12 +552,15 @@ pub struct LogisticRegressionWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	_phantom: PhantomData<T>,
 }
 
+/// softplus(t) = log(1 + eᵗ), evaluated as max(t, 0) + log1p(e^{−|t|}) so
+/// that it neither overflows for large t nor loses precision for very
+/// negative t.
 #[inline]
 fn softplus<T: Scalar>(t: T) -> T {
-	let abs_t = t.abs();
-	abs_t.max(T::zero()) + (T::one() + (-abs_t).exp()).ln()
+	t.max(T::zero()) + (-t.abs()).exp().ln_1p()
 }
 
+/// σ(t) = 1/(1 + e^{−t}), evaluated without overflow for either sign of t.
 #[inline]
 fn sigmoid<T: Scalar>(t: T) -> T {
 	if t >= T::zero() {
@@ -672,7 +679,8 @@ where
 		self.x.mat_vec_into(vector, &mut ws.margins);
 		for i in 0..m {
 			let si = ws.weights.get(i);
-			*ws.margins.get_mut(i) = si * (T::one() - si) * ws.margins.get(i);
+			let yi = self.y.get(i);
+			*ws.margins.get_mut(i) = si * (T::one() - si) * yi * yi * ws.margins.get(i);
 		}
 
 		self.xt.mat_vec_into(&ws.margins, &mut ws.ehvp);
