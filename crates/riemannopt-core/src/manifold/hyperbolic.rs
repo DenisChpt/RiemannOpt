@@ -321,13 +321,12 @@ where
 		result.add_assign(vector);
 	}
 
-	fn random_point(&self, result: &mut Self::Point) {
-		let mut rng = rand::rng();
+	fn random_point<R: rand::Rng + ?Sized>(&self, rng: &mut R, result: &mut Self::Point) {
 		let normal = StandardNormal;
 
 		// Generate random direction
 		for i in 0..self.n {
-			*result.get_mut(i) = <T as Scalar>::from_f64(normal.sample(&mut rng));
+			*result.get_mut(i) = <T as Scalar>::from_f64(normal.sample(rng));
 		}
 
 		let norm = result.norm();
@@ -348,12 +347,16 @@ where
 		}
 	}
 
-	fn random_tangent(&self, point: &Self::Point, result: &mut Self::TangentVector) {
+	fn random_tangent<R: rand::Rng + ?Sized>(
+		&self,
+		point: &Self::Point,
+		rng: &mut R,
+		result: &mut Self::TangentVector,
+	) {
 		// Tangent space is ℝⁿ. Generate random vector and normalize in the Riemannian metric.
-		let mut rng = rand::rng();
 		let normal = StandardNormal;
 		for i in 0..self.n {
-			*result.get_mut(i) = <T as Scalar>::from_f64(normal.sample(&mut rng));
+			*result.get_mut(i) = <T as Scalar>::from_f64(normal.sample(rng));
 		}
 
 		let r_norm = self.norm(point, result, &mut ());

@@ -99,7 +99,7 @@ fn bench_rayleigh_autodiff_vs_analytical(c: &mut Criterion) {
 		let a = random_spd(n);
 		let sphere = Sphere::<f64, B>::new(n);
 		let mut point = sphere.allocate_point();
-		sphere.random_point(&mut point);
+		sphere.random_point(&mut rand::rng(), &mut point);
 		let mut grad = sphere.allocate_tangent();
 
 		// Analytical

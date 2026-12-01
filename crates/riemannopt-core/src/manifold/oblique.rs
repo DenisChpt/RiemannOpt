@@ -294,14 +294,13 @@ where
 		}
 	}
 
-	fn random_point(&self, result: &mut Self::Point) {
-		let mut rng = rand::rng();
+	fn random_point<R: rand::Rng + ?Sized>(&self, rng: &mut R, result: &mut Self::Point) {
 		let normal = StandardNormal;
 		for j in 0..self.p {
 			let res_j = result.column_as_mut_slice(j);
 			let mut norm_sq = T::zero();
 			for val in &mut res_j[..self.n] {
-				let v = <T as Scalar>::from_f64(normal.sample(&mut rng));
+				let v = <T as Scalar>::from_f64(normal.sample(rng));
 				*val = v;
 				norm_sq += v * v;
 			}
@@ -312,8 +311,12 @@ where
 		}
 	}
 
-	fn random_tangent(&self, point: &Self::Point, result: &mut Self::TangentVector) {
-		let mut rng = rand::rng();
+	fn random_tangent<R: rand::Rng + ?Sized>(
+		&self,
+		point: &Self::Point,
+		rng: &mut R,
+		result: &mut Self::TangentVector,
+	) {
 		let normal = StandardNormal;
 
 		for j in 0..self.p {
@@ -321,7 +324,7 @@ where
 			let mut inner = T::zero();
 
 			for (i, val) in res_j[..self.n].iter_mut().enumerate() {
-				let v = <T as Scalar>::from_f64(normal.sample(&mut rng));
+				let v = <T as Scalar>::from_f64(normal.sample(rng));
 				*val = v;
 				inner += point.get(i, j) * v;
 			}

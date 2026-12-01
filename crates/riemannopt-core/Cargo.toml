@@ -28,7 +28,15 @@ approx = { workspace = true }
 criterion = { workspace = true }
 
 [[test]]
-name = "e2e_tests"
+name = "manifolds"
+required-features = ["faer-backend"]
+
+[[test]]
+name = "derivatives"
+required-features = ["faer-backend"]
+
+[[test]]
+name = "solvers"
 required-features = ["faer-backend"]
 
 [[bench]]

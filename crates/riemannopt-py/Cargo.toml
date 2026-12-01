@@ -16,6 +16,7 @@ riemannopt-core = { path = "../riemannopt-core", features = ["faer-backend"] }
 riemannopt-autodiff = { path = "../riemannopt-autodiff" }
 pyo3 = { workspace = true }
 numpy = { workspace = true }
+rand = { workspace = true }
 
 [lints.rust]
 # Python bindings require unsafe for PyArray::as_array_mut etc.

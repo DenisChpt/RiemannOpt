@@ -4,13 +4,13 @@
 //! n×p matrices with orthonormal columns.
 
 use num_traits::Float;
-use rand_distr::{Distribution, StandardNormal};
+
 use std::fmt::{self, Debug};
 use std::marker::PhantomData;
 
 use crate::{
 	linalg::{DecompositionOps, LinAlgBackend, MatrixOps, MatrixView, VectorOps},
-	manifold::Manifold,
+	manifold::{Manifold, utils},
 	types::Scalar,
 };
 
@@ -81,18 +81,6 @@ fn fix_qr_signs<T: Scalar + Float, B: LinAlgBackend<T>>(
 			for val in col.iter_mut() {
 				*val = T::zero() - *val;
 			}
-		}
-	}
-}
-
-/// Fill a matrix with random standard-normal entries (column-safe).
-fn fill_random<T: Scalar, B: LinAlgBackend<T>>(mat: &mut B::Matrix, nrows: usize, ncols: usize) {
-	let mut rng = rand::rng();
-	let normal = StandardNormal;
-	for j in 0..ncols {
-		let col = mat.column_as_mut_slice(j);
-		for val in &mut col[..nrows] {
-			*val = <T as Scalar>::from_f64(normal.sample(&mut rng));
 		}
 	}
 }
@@ -319,9 +307,9 @@ where
 		self.project_tangent(to, vector, result, ws);
 	}
 
-	fn random_point(&self, result: &mut Self::Point) {
+	fn random_point<R: rand::Rng + ?Sized>(&self, rng: &mut R, result: &mut Self::Point) {
 		let mut a: B::Matrix = MatrixOps::zeros(self.n, self.p);
-		fill_random::<T, B>(&mut a, self.n, self.p);
+		utils::fill_normal_matrix(&mut a, rng);
 
 		let (bs, k) = B::Matrix::qr_h_factor_shape(self.n, self.p);
 		let mut r = B::Matrix::zeros(self.p, self.p);
@@ -332,8 +320,13 @@ where
 		fix_qr_signs::<T, B>(result, &r, self.p);
 	}
 
-	fn random_tangent(&self, point: &Self::Point, result: &mut Self::TangentVector) {
-		fill_random::<T, B>(result, self.n, self.p);
+	fn random_tangent<R: rand::Rng + ?Sized>(
+		&self,
+		point: &Self::Point,
+		rng: &mut R,
+		result: &mut Self::TangentVector,
+	) {
+		utils::fill_normal_matrix(result, rng);
 
 		let z = result.clone();
 		let mut ws = self.create_workspace(point);

@@ -9,7 +9,8 @@
 //! F. Edge cases (aliased inputs, near-zero, scalar-only graphs)
 
 use approx::assert_relative_eq;
-use rand::RngExt;
+use rand::rngs::StdRng;
+use rand::{RngExt, SeedableRng};
 use rand_distr::StandardNormal;
 
 use riemannopt_core::linalg::{
@@ -30,9 +31,18 @@ type Mat64 = <B as LinAlgBackend<f64>>::Matrix;
 //  Helpers
 // ════════════════════════════════════════════════════════════════════════
 
+thread_local! {
+	/// Per-test generator: libtest runs every test on its own thread, so each
+	/// test sees the same deterministic sequence regardless of scheduling.
+	static RNG: std::cell::RefCell<StdRng> = std::cell::RefCell::new(StdRng::seed_from_u64(0x5EED));
+}
+
+fn with_rng<R>(f: impl FnOnce(&mut StdRng) -> R) -> R {
+	RNG.with(|rng| f(&mut rng.borrow_mut()))
+}
+
 fn random_vector(n: usize) -> Vec64 {
-	let mut rng = rand::rng();
-	VectorOps::from_fn(n, |_| rng.sample::<f64, _>(StandardNormal))
+	with_rng(|rng| VectorOps::from_fn(n, |_| rng.sample::<f64, _>(StandardNormal)))
 }
 
 fn random_spd_matrix(n: usize) -> Mat64 {
@@ -48,8 +58,7 @@ fn random_spd_matrix(n: usize) -> Mat64 {
 }
 
 fn random_matrix(r: usize, c: usize) -> Mat64 {
-	let mut rng = rand::rng();
-	MatrixOps::from_fn(r, c, |_, _| rng.sample::<f64, _>(StandardNormal))
+	with_rng(|rng| MatrixOps::from_fn(r, c, |_, _| rng.sample::<f64, _>(StandardNormal)))
 }
 
 /// Central finite-difference check for a scalar function of a vector.
@@ -679,7 +688,7 @@ fn autodiff_vs_rayleigh_quotient() {
 	let mut man_ws = sphere.create_workspace(&point);
 
 	for _ in 0..5 {
-		sphere.random_point(&mut point);
+		with_rng(|rng| sphere.random_point(rng, &mut point));
 
 		let cost_ad =
 			ad_problem.cost_and_gradient(&sphere, &point, &mut grad_ad, &mut ws_ad, &mut man_ws);
@@ -743,7 +752,7 @@ fn autodiff_vs_rosenbrock() {
 	let mut man_ws = euclidean.create_workspace(&point);
 
 	for _ in 0..5 {
-		euclidean.random_point(&mut point);
+		with_rng(|rng| euclidean.random_point(rng, &mut point));
 		let cost_ad =
 			ad_problem.cost_and_gradient(&euclidean, &point, &mut grad_ad, &mut ws_ad, &mut man_ws);
 		let cost_hand = hand_problem.cost_and_gradient(
@@ -802,7 +811,7 @@ fn autodiff_vs_ridge_regression() {
 	let mut man_ws = euclidean.create_workspace(&point);
 
 	for _ in 0..5 {
-		euclidean.random_point(&mut point);
+		with_rng(|rng| euclidean.random_point(rng, &mut point));
 		let cost_ad =
 			ad_problem.cost_and_gradient(&euclidean, &point, &mut grad_ad, &mut ws_ad, &mut man_ws);
 		let cost_hand = hand_problem.cost_and_gradient(
@@ -857,7 +866,7 @@ fn autodiff_mat_problem_procrustes() {
 	let mut man_ws = stiefel.create_workspace(&point);
 
 	for _ in 0..3 {
-		stiefel.random_point(&mut point);
+		with_rng(|rng| stiefel.random_point(rng, &mut point));
 		let cost_ad =
 			ad_problem.cost_and_gradient(&stiefel, &point, &mut grad_ad, &mut ws_ad, &mut man_ws);
 		let cost_hand = hand_problem.cost_and_gradient(
@@ -905,7 +914,7 @@ fn autodiff_mat_problem_brockett_grassmann() {
 	let mut man_ws = grassmann.create_workspace(&point);
 
 	for _ in 0..3 {
-		grassmann.random_point(&mut point);
+		with_rng(|rng| grassmann.random_point(rng, &mut point));
 		let cost_ad =
 			ad_problem.cost_and_gradient(&grassmann, &point, &mut grad_ad, &mut ws_ad, &mut man_ws);
 		let cost_hand = hand_problem.cost_and_gradient(
@@ -958,7 +967,7 @@ fn solver_sgd_sphere_rayleigh() {
 
 	let mut solver = SGD::new(SGDConfig::default());
 	let mut point = sphere.allocate_point();
-	sphere.random_point(&mut point);
+	with_rng(|rng| sphere.random_point(rng, &mut point));
 
 	let result = solver.solve(
 		&ad_problem,

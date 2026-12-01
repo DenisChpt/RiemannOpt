@@ -206,17 +206,21 @@ where
 		result.copy_from(vector);
 	}
 
-	fn random_point(&self, result: &mut Self::Point) {
-		let mut rng = rand::rng();
+	fn random_point<R: rand::Rng + ?Sized>(&self, rng: &mut R, result: &mut Self::Point) {
 		let normal = StandardNormal;
 		for i in 0..self.n {
-			*result.get_mut(i) = <T as Scalar>::from_f64(normal.sample(&mut rng));
+			*result.get_mut(i) = <T as Scalar>::from_f64(normal.sample(rng));
 		}
 	}
 
-	fn random_tangent(&self, _point: &Self::Point, result: &mut Self::TangentVector) {
+	fn random_tangent<R: rand::Rng + ?Sized>(
+		&self,
+		_point: &Self::Point,
+		rng: &mut R,
+		result: &mut Self::TangentVector,
+	) {
 		// In ℝ^n every vector is tangent — just generate a random unit vector
-		self.random_point(result);
+		self.random_point(rng, result);
 		let norm = result.norm();
 		if norm > T::zero() {
 			result.div_scalar_mut(norm);

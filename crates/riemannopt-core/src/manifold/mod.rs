@@ -13,7 +13,7 @@ pub mod psd_cone;
 pub mod spd;
 pub mod sphere;
 pub mod stiefel;
-pub mod utils;
+mod utils;
 
 // Re-export manifold types at module level
 pub use euclidean::Euclidean;
@@ -313,7 +313,7 @@ pub trait Manifold<T: Scalar>: Debug + Send + Sync {
 	/// # Arguments
 	///
 	/// * `result` - Pre-allocated output buffer for the random point
-	fn random_point(&self, result: &mut Self::Point);
+	fn random_point<R: rand::Rng + ?Sized>(&self, rng: &mut R, result: &mut Self::Point);
 
 	/// Generates a random tangent vector at a given point.
 	///
@@ -325,7 +325,12 @@ pub trait Manifold<T: Scalar>: Debug + Send + Sync {
 	/// # Returns
 	///
 	/// A random tangent vector at `point` with unit norm.
-	fn random_tangent(&self, point: &Self::Point, result: &mut Self::TangentVector);
+	fn random_tangent<R: rand::Rng + ?Sized>(
+		&self,
+		point: &Self::Point,
+		rng: &mut R,
+		result: &mut Self::TangentVector,
+	);
 
 	/// Computes the geodesic distance between two points.
 	///

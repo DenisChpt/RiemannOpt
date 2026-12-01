@@ -229,15 +229,20 @@ where
 	}
 
 	#[inline]
-	fn random_point(&self, result: &mut Self::Point) {
-		self.manifold1.random_point(&mut result.0);
-		self.manifold2.random_point(&mut result.1);
+	fn random_point<R: rand::Rng + ?Sized>(&self, rng: &mut R, result: &mut Self::Point) {
+		self.manifold1.random_point(rng, &mut result.0);
+		self.manifold2.random_point(rng, &mut result.1);
 	}
 
 	#[inline]
-	fn random_tangent(&self, point: &Self::Point, result: &mut Self::TangentVector) {
-		self.manifold1.random_tangent(&point.0, &mut result.0);
-		self.manifold2.random_tangent(&point.1, &mut result.1);
+	fn random_tangent<R: rand::Rng + ?Sized>(
+		&self,
+		point: &Self::Point,
+		rng: &mut R,
+		result: &mut Self::TangentVector,
+	) {
+		self.manifold1.random_tangent(&point.0, rng, &mut result.0);
+		self.manifold2.random_tangent(&point.1, rng, &mut result.1);
 	}
 
 	#[inline]

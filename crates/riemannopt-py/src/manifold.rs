@@ -1,4 +1,5 @@
 use pyo3::prelude::*;
+use rand::SeedableRng;
 
 use riemannopt_core::linalg::DefaultBackend;
 use riemannopt_core::manifold::{
@@ -95,41 +96,50 @@ impl PyManifold {
 	}
 
 	/// Generate a random point on the manifold (returned as `NumPy` array).
-	fn random_point(&self, py: Python<'_>) -> Py<PyAny> {
+	///
+	/// Pass `seed` for a reproducible draw; otherwise the thread-local
+	/// generator is used.
+	#[pyo3(signature = (seed=None))]
+	fn random_point(&self, py: Python<'_>, seed: Option<u64>) -> Py<PyAny> {
+		let mut rng: Box<dyn rand::Rng> = match seed {
+			Some(seed) => Box::new(rand::rngs::StdRng::seed_from_u64(seed)),
+			None => Box::new(rand::rng()),
+		};
+		let rng = rng.as_mut();
 		match &self.inner {
 			DynManifold::Euclidean(m) => {
 				let mut p = m.allocate_point();
-				m.random_point(&mut p);
+				m.random_point(rng, &mut p);
 				col_to_numpy_1d(py, &p).into_any().unbind()
 			}
 			DynManifold::Sphere(m) => {
 				let mut p = m.allocate_point();
-				m.random_point(&mut p);
+				m.random_point(rng, &mut p);
 				col_to_numpy_1d(py, &p).into_any().unbind()
 			}
 			DynManifold::Hyperbolic(m) => {
 				let mut p = m.allocate_point();
-				m.random_point(&mut p);
+				m.random_point(rng, &mut p);
 				col_to_numpy_1d(py, &p).into_any().unbind()
 			}
 			DynManifold::Stiefel(m) => {
 				let mut p = m.allocate_point();
-				m.random_point(&mut p);
+				m.random_point(rng, &mut p);
 				mat_to_numpy_2d(py, &p).into_any().unbind()
 			}
 			DynManifold::Grassmann(m) => {
 				let mut p = m.allocate_point();
-				m.random_point(&mut p);
+				m.random_point(rng, &mut p);
 				mat_to_numpy_2d(py, &p).into_any().unbind()
 			}
 			DynManifold::SPD(m) => {
 				let mut p = m.allocate_point();
-				m.random_point(&mut p);
+				m.random_point(rng, &mut p);
 				mat_to_numpy_2d(py, &p).into_any().unbind()
 			}
 			DynManifold::Oblique(m) => {
 				let mut p = m.allocate_point();
-				m.random_point(&mut p);
+				m.random_point(rng, &mut p);
 				mat_to_numpy_2d(py, &p).into_any().unbind()
 			}
 		}

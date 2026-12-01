@@ -13,6 +13,7 @@
 //! 5. **Shared workspace** — intermediate buffers live in `Problem::Workspace`,
 //!    allocated once by the solver and reused every iteration.
 
+pub mod check;
 pub mod euclidean;
 pub mod fixed_rank;
 pub mod grassmann;
@@ -342,58 +343,6 @@ where
 			result,
 			manifold_ws,
 		);
-	}
-}
-
-// ════════════════════════════════════════════════════════════════════════════
-//  Derivative checker
-// ════════════════════════════════════════════════════════════════════════════
-
-/// Validates gradient implementations against finite differences on the manifold.
-pub struct DerivativeChecker;
-
-impl DerivativeChecker {
-	/// Checks the directional derivative along a random tangent vector.
-	///
-	/// Returns `(passes, relative_error)`.
-	pub fn check_gradient<T, M, P>(problem: &P, manifold: &M, point: &M::Point, tol: T) -> (bool, T)
-	where
-		T: Scalar + num_traits::Float,
-		M: Manifold<T>,
-		M::TangentVector: VectorOps<T>,
-		P: Problem<T, M>,
-	{
-		let h = T::FD_CENTRAL_STEP;
-
-		let mut grad = manifold.allocate_tangent();
-		let mut ws = problem.create_workspace(manifold, point);
-		let mut mws = manifold.create_workspace(point);
-		problem.riemannian_gradient(manifold, point, &mut grad, &mut ws, &mut mws);
-
-		let mut xi = manifold.allocate_tangent();
-		manifold.random_tangent(point, &mut xi);
-
-		// Analytical: ⟨grad f, ξ⟩
-		let analytical = manifold.inner_product(point, &grad, &xi, &mut mws);
-
-		// Numerical: (f(R(hξ)) − f(R(−hξ))) / 2h
-		let mut point_plus = manifold.allocate_point();
-		let mut point_minus = manifold.allocate_point();
-
-		manifold.scale_tangent(h, &mut xi);
-		manifold.retract(point, &xi, &mut point_plus, &mut mws);
-
-		manifold.scale_tangent(-T::one(), &mut xi);
-		manifold.retract(point, &xi, &mut point_minus, &mut mws);
-
-		let f_plus = problem.cost(&point_plus, &mut ws, &mut mws);
-		let f_minus = problem.cost(&point_minus, &mut ws, &mut mws);
-		let numerical = (f_plus - f_minus) / (h + h);
-
-		let denom = T::one().max(analytical.abs().max(numerical.abs()));
-		let error = (analytical - numerical).abs() / denom;
-
-		(error < tol, error)
 	}
 }
 

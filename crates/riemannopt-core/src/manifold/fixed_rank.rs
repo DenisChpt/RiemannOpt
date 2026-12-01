@@ -287,17 +287,16 @@ where
 	}
 
 	/// Cold path — allocates temporary QR buffers internally.
-	fn random_point(&self, result: &mut Self::Point) {
-		let mut rng = rand::rng();
+	fn random_point<R: rand::Rng + ?Sized>(&self, rng: &mut R, result: &mut Self::Point) {
 		let normal = StandardNormal;
 
 		// Fill U, V with random entries
 		for j in 0..self.k {
 			for i in 0..self.m {
-				*result.u.get_mut(i, j) = <T as Scalar>::from_f64(normal.sample(&mut rng));
+				*result.u.get_mut(i, j) = <T as Scalar>::from_f64(normal.sample(rng));
 			}
 			for i in 0..self.n {
-				*result.v.get_mut(i, j) = <T as Scalar>::from_f64(normal.sample(&mut rng));
+				*result.v.get_mut(i, j) = <T as Scalar>::from_f64(normal.sample(rng));
 			}
 		}
 
@@ -321,22 +320,26 @@ where
 
 		// Random positive singular values
 		for i in 0..self.k {
-			let val: f64 = normal.sample(&mut rng);
+			let val: f64 = normal.sample(rng);
 			*result.s.get_mut(i) = <T as Scalar>::from_f64(val.abs() + 1.0);
 		}
 	}
 
-	fn random_tangent(&self, _point: &Self::Point, result: &mut Self::TangentVector) {
-		let mut rng = rand::rng();
+	fn random_tangent<R: rand::Rng + ?Sized>(
+		&self,
+		_point: &Self::Point,
+		rng: &mut R,
+		result: &mut Self::TangentVector,
+	) {
 		let normal = StandardNormal;
 
 		for j in 0..self.k {
 			for i in 0..(self.m - self.k) {
-				*result.u_perp_m.get_mut(i, j) = <T as Scalar>::from_f64(normal.sample(&mut rng));
+				*result.u_perp_m.get_mut(i, j) = <T as Scalar>::from_f64(normal.sample(rng));
 			}
-			*result.s_dot.get_mut(j) = <T as Scalar>::from_f64(normal.sample(&mut rng));
+			*result.s_dot.get_mut(j) = <T as Scalar>::from_f64(normal.sample(rng));
 			for i in 0..(self.n - self.k) {
-				*result.v_perp_n.get_mut(j, i) = <T as Scalar>::from_f64(normal.sample(&mut rng));
+				*result.v_perp_n.get_mut(j, i) = <T as Scalar>::from_f64(normal.sample(rng));
 			}
 		}
 

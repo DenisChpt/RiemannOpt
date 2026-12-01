@@ -74,7 +74,7 @@ fn bench_rayleigh_lbfgs(c: &mut Criterion) {
 			let problem = RayleighQuotient::<f64, B>::new(a);
 			let mut solver = LBFGS::new(LBFGSConfig::new());
 			let mut point = sphere.allocate_point();
-			sphere.random_point(&mut point);
+			sphere.random_point(&mut rand::rng(), &mut point);
 			let stop = StoppingCriterion::new()
 				.with_max_iterations(200)
 				.with_gradient_tolerance(1e-6);
@@ -101,7 +101,7 @@ fn bench_rayleigh_trust_region(c: &mut Criterion) {
 			let problem = RayleighQuotient::<f64, B>::new(a);
 			let mut solver = TrustRegion::with_default_config();
 			let mut point = sphere.allocate_point();
-			sphere.random_point(&mut point);
+			sphere.random_point(&mut rand::rng(), &mut point);
 			let stop = StoppingCriterion::new()
 				.with_max_iterations(100)
 				.with_gradient_tolerance(1e-6);
@@ -159,7 +159,7 @@ fn bench_procrustes_lbfgs(c: &mut Criterion) {
 			let problem = OrthogonalProcrustes::<f64, B>::new(a, b_mat);
 			let mut solver = LBFGS::new(LBFGSConfig::new());
 			let mut point = stiefel.allocate_point();
-			stiefel.random_point(&mut point);
+			stiefel.random_point(&mut rand::rng(), &mut point);
 			let stop = StoppingCriterion::new()
 				.with_max_iterations(200)
 				.with_gradient_tolerance(1e-6);
@@ -187,7 +187,7 @@ fn bench_brockett_grassmann_lbfgs(c: &mut Criterion) {
 			let problem = BrockettCost::<f64, B>::new(a);
 			let mut solver = LBFGS::new(LBFGSConfig::new());
 			let mut point = grassmann.allocate_point();
-			grassmann.random_point(&mut point);
+			grassmann.random_point(&mut rand::rng(), &mut point);
 			let stop = StoppingCriterion::new()
 				.with_max_iterations(200)
 				.with_gradient_tolerance(1e-6);
@@ -217,7 +217,7 @@ fn bench_cost_gradient_rayleigh(c: &mut Criterion) {
 			let a = random_spd(n);
 			let problem = RayleighQuotient::<f64, B>::new(a);
 			let mut point = sphere.allocate_point();
-			sphere.random_point(&mut point);
+			sphere.random_point(&mut rand::rng(), &mut point);
 			let mut grad = sphere.allocate_tangent();
 			let mut prob_ws = problem.create_workspace(&sphere, &point);
 			let mut man_ws = sphere.create_workspace(&point);
@@ -261,7 +261,7 @@ fn bench_cost_gradient_procrustes(c: &mut Criterion) {
 			let stiefel = Stiefel::<f64, B>::new(n, p);
 			let problem = OrthogonalProcrustes::<f64, B>::new(a, b_mat);
 			let mut point = stiefel.allocate_point();
-			stiefel.random_point(&mut point);
+			stiefel.random_point(&mut rand::rng(), &mut point);
 			let mut grad = stiefel.allocate_tangent();
 			let mut prob_ws = problem.create_workspace(&stiefel, &point);
 			let mut man_ws = stiefel.create_workspace(&point);

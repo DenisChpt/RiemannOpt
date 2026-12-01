@@ -400,14 +400,13 @@ where
 		self.project_tangent(to, vector, result, ws);
 	}
 
-	fn random_point(&self, result: &mut Self::Point) {
-		let mut rng = rand::rng();
+	fn random_point<R: rand::Rng + ?Sized>(&self, rng: &mut R, result: &mut Self::Point) {
 		let normal = StandardNormal;
 
 		let mut a = B::Matrix::zeros(self.n, self.n);
 		for i in 0..self.n {
 			for j in 0..self.n {
-				*a.get_mut(i, j) = <T as Scalar>::from_f64(normal.sample(&mut rng));
+				*a.get_mut(i, j) = <T as Scalar>::from_f64(normal.sample(rng));
 			}
 		}
 
@@ -423,12 +422,16 @@ where
 		self.mat_to_vec(&psd, result);
 	}
 
-	fn random_tangent(&self, point: &Self::Point, result: &mut Self::TangentVector) {
-		let mut rng = rand::rng();
+	fn random_tangent<R: rand::Rng + ?Sized>(
+		&self,
+		point: &Self::Point,
+		rng: &mut R,
+		result: &mut Self::TangentVector,
+	) {
 		let normal = StandardNormal;
 
 		for i in 0..self.dim {
-			*result.get_mut(i) = <T as Scalar>::from_f64(normal.sample(&mut rng));
+			*result.get_mut(i) = <T as Scalar>::from_f64(normal.sample(rng));
 		}
 
 		let mut ws = self.create_workspace(point);

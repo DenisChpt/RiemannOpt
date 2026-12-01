@@ -465,12 +465,11 @@ where
 		result.axpy(-scale, to, T::one());
 	}
 
-	fn random_point(&self, result: &mut Self::Point) {
-		let mut rng = rand::rng();
+	fn random_point<R: rand::Rng + ?Sized>(&self, rng: &mut R, result: &mut Self::Point) {
 		let normal = StandardNormal;
 
 		for i in 0..self.ambient_dim {
-			*result.get_mut(i) = <T as Scalar>::from_f64(normal.sample(&mut rng));
+			*result.get_mut(i) = <T as Scalar>::from_f64(normal.sample(rng));
 		}
 		let norm = result.norm();
 		if norm > T::zero() {
@@ -482,12 +481,16 @@ where
 		}
 	}
 
-	fn random_tangent(&self, point: &Self::Point, result: &mut Self::TangentVector) {
-		let mut rng = rand::rng();
+	fn random_tangent<R: rand::Rng + ?Sized>(
+		&self,
+		point: &Self::Point,
+		rng: &mut R,
+		result: &mut Self::TangentVector,
+	) {
 		let normal = StandardNormal;
 
 		for i in 0..self.ambient_dim {
-			*result.get_mut(i) = <T as Scalar>::from_f64(normal.sample(&mut rng));
+			*result.get_mut(i) = <T as Scalar>::from_f64(normal.sample(rng));
 		}
 
 		// Project to tangent space: v ← v − ⟨x, v⟩ x
