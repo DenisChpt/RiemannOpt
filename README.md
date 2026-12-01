@@ -89,9 +89,14 @@ import numpy as np
 import riemannopt as ro
 
 a = np.diag(np.arange(1.0, 11.0))
-x0 = np.full(10, 10 ** -0.5)
-result = ro.solve(ro.TrustRegion(), ro.rayleigh_quotient(a), ro.sphere(10), x0,
-                  ro.StoppingCriterion(gradient_tolerance=1e-10))
+x0 = np.full(10, 10**-0.5)
+result = ro.solve(
+    ro.TrustRegion(),
+    ro.rayleigh_quotient(a),
+    ro.sphere(10),
+    x0,
+    ro.StoppingCriterion(gradient_tolerance=1e-10),
+)
 assert abs(result.value - 1.0) < 1e-12
 ```
 

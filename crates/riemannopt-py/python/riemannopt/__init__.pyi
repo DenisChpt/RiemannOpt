@@ -1,11 +1,44 @@
 """Type stubs for riemannopt."""
 
-from typing import Optional, final
+from typing import final
 
 import numpy as np
 from numpy.typing import NDArray
 
 _Array = NDArray[np.float64]
+
+__all__ = [
+    "CG",
+    "LBFGS",
+    "SGD",
+    "AdSession",
+    "Adam",
+    "Manifold",
+    "MatrixVar",
+    "Preconditioner",
+    "Problem",
+    "ScalarVar",
+    "Solver",
+    "SolverResult",
+    "StoppingCriterion",
+    "TrustRegion",
+    "VectorVar",
+    "brockett_cost",
+    "disable_parallelism",
+    "enable_parallelism",
+    "euclidean",
+    "grassmann",
+    "hyperbolic",
+    "oblique",
+    "procrustes",
+    "quadratic_cost",
+    "rayleigh_quotient",
+    "rosenbrock",
+    "solve",
+    "spd",
+    "sphere",
+    "stiefel",
+]
 
 # ── Manifolds ─────────────────────────────────────────────────────────
 
@@ -15,7 +48,7 @@ class Manifold:
     def point_shape(self) -> tuple[int, ...]: ...
     def dimension(self) -> int: ...
     def name(self) -> str: ...
-    def random_point(self, seed: Optional[int] = None) -> _Array: ...
+    def random_point(self, seed: int | None = None) -> _Array: ...
 
 def sphere(n: int) -> Manifold: ...
 def euclidean(n: int) -> Manifold: ...
@@ -34,7 +67,7 @@ def SGD(
     learning_rate: float = 0.01,
     momentum: float = 0.0,
     nesterov: bool = False,
-    gradient_clip: Optional[float] = None,
+    gradient_clip: float | None = None,
 ) -> Solver: ...
 def Adam(
     learning_rate: float = 0.001,
@@ -130,7 +163,7 @@ class Preconditioner:
     @staticmethod
     def identity() -> Preconditioner: ...
     @staticmethod
-    def lbfgs(memory: int = 10, initial_scale: Optional[float] = None) -> Preconditioner: ...
+    def lbfgs(memory: int = 10, initial_scale: float | None = None) -> Preconditioner: ...
     @staticmethod
     def jacobi(diagonal: _Array, floor: float = 1e-12) -> Preconditioner: ...
 
@@ -140,13 +173,13 @@ class Preconditioner:
 class StoppingCriterion:
     def __new__(
         cls,
-        max_iterations: Optional[int] = 1000,
-        gradient_tolerance: Optional[float] = 1e-6,
-        function_tolerance: Optional[float] = None,
-        max_time_secs: Optional[float] = None,
-        target_value: Optional[float] = None,
-        step_tolerance: Optional[float] = None,
-        max_function_evaluations: Optional[int] = None,
+        max_iterations: int | None = 1000,
+        gradient_tolerance: float | None = 1e-6,
+        function_tolerance: float | None = None,
+        max_time_secs: float | None = None,
+        target_value: float | None = None,
+        step_tolerance: float | None = None,
+        max_function_evaluations: int | None = None,
     ) -> StoppingCriterion: ...
 
 @final
@@ -154,7 +187,7 @@ class SolverResult:
     @property
     def value(self) -> float: ...
     @property
-    def gradient_norm(self) -> Optional[float]: ...
+    def gradient_norm(self) -> float | None: ...
     @property
     def iterations(self) -> int: ...
     @property
@@ -177,8 +210,8 @@ def solve(
     problem: Problem,
     manifold: Manifold,
     initial_point: _Array,
-    stopping: Optional[StoppingCriterion] = None,
-    preconditioner: Optional[Preconditioner] = None,
+    stopping: StoppingCriterion | None = None,
+    preconditioner: Preconditioner | None = None,
 ) -> SolverResult: ...
 
 # ── Threading ─────────────────────────────────────────────────────────
