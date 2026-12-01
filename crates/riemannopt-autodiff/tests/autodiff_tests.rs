@@ -510,11 +510,12 @@ fn backward_frob_dot_m() {
 //  B. Composed-graph gradient checks (finite differences)
 // ════════════════════════════════════════════════════════════════════════
 
+/// f(x) = xᵀAx through the fused `quad_form`, for an A that is not
+/// symmetric: ∇f = (A + Aᵀ)x.
 #[test]
 fn composed_quadratic_form() {
-	// f(x) = x^T A x   (via quad_form fused op)
 	let n = 10;
-	let a = random_spd_matrix(n);
+	let a = random_matrix(n, n);
 	let x = random_vector(n);
 
 	let (cost, grad) = eval_grad(
@@ -524,19 +525,24 @@ fn composed_quadratic_form() {
 		},
 		&x,
 	);
-	// Analytical: grad = 2Ax (for symmetric A)
 	let mut ax = VectorOps::zeros(n);
 	a.mat_vec_into(&x, &mut ax);
+	assert_relative_eq!(cost, x.dot(&ax), epsilon = 1e-10);
+	let mut expected = ax.clone();
+	a.mat_t_vec_axpy(1.0, &x, 1.0, &mut expected);
 	for i in 0..n {
 		assert_relative_eq!(
 			VectorView::get(&grad, i),
-			2.0 * VectorView::get(&ax, i),
-			epsilon = 1e-8
+			VectorView::get(&expected, i),
+			epsilon = 1e-10
 		);
 	}
-	// Cost check
-	let expected_cost = x.dot(&ax);
-	assert_relative_eq!(cost, expected_cost, epsilon = 1e-10);
+	let value = |y: &Vec64| {
+		let mut ay = VectorOps::zeros(n);
+		a.mat_vec_into(y, &mut ay);
+		y.dot(&ay)
+	};
+	assert!(fd_check_vector(value, &x, &grad, 1e-6) < 1e-6);
 }
 
 #[test]

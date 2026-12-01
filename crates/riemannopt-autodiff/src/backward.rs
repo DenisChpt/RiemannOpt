@@ -429,16 +429,17 @@ fn backward_op<T: RealScalar, B: LinAlgBackend<T>>(
 			}
 		}
 		Op::QuadForm { x, a, ax, out } => {
-			// out = x^T · A · x, ax = A·x (saved scratch)
+			// out = xᵀAx, ax = Ax (saved by the forward pass).
 			let go = grad.scalar(SVar(out));
 			let val_x = pool.vector(VVar(x));
 			let val_ax = pool.vector(VVar(ax));
-			let two = T::one() + T::one();
 
-			// grad_x += 2·go · A·x
-			grad.vector_mut(VVar(x)).axpy(two * go, val_ax, T::one());
+			// grad_x += go·(A + Aᵀ)x: A need not be symmetric.
+			let gx = grad.vector_mut(VVar(x));
+			gx.axpy(go, val_ax, T::one());
+			pool.matrix(MVar(a)).mat_t_vec_axpy(go, val_x, T::one(), gx);
 
-			// grad_A += go · (x ⊗ x^T)  (symmetric: x·x^T)
+			// grad_A += go·xxᵀ
 			grad.matrix_mut(MVar(a)).ger(go, val_x, val_x);
 		}
 	}
