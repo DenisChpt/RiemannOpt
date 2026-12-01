@@ -5,8 +5,8 @@ use riemannopt_core::linalg::{
 	DecompositionOps, FaerBackend, LinAlgBackend, MatrixOps, MatrixView, VectorView,
 };
 use riemannopt_core::manifold::psd_cone::PSDCone;
-use riemannopt_core::prelude::*;
 use riemannopt_core::preconditioner::IdentityPreconditioner;
+use riemannopt_core::prelude::*;
 use riemannopt_core::problem::DerivativeChecker;
 
 type B = FaerBackend;
@@ -411,7 +411,13 @@ fn rosenbrock_lbfgs() {
 	let x0 = Vec64::from_fn(n, |_| 0.0);
 
 	let mut solver = LBFGS::with_default_config();
-	let result = solver.solve(&problem, &manifold, &x0, &mut IdentityPreconditioner, &stopping(2000, 1e-8));
+	let result = solver.solve(
+		&problem,
+		&manifold,
+		&x0,
+		&mut IdentityPreconditioner,
+		&stopping(2000, 1e-8),
+	);
 
 	assert!(
 		result.value < 1e-8,
@@ -428,7 +434,13 @@ fn rosenbrock_conjugate_gradient() {
 	let x0 = Vec64::from_fn(n, |_| 0.0);
 
 	let mut solver = ConjugateGradient::with_default_config();
-	let result = solver.solve(&problem, &manifold, &x0, &mut IdentityPreconditioner, &stopping(5000, 1e-8));
+	let result = solver.solve(
+		&problem,
+		&manifold,
+		&x0,
+		&mut IdentityPreconditioner,
+		&stopping(5000, 1e-8),
+	);
 
 	assert!(
 		result.value < 1e-6,
@@ -449,7 +461,13 @@ fn rosenbrock_adam() {
 		..Default::default()
 	};
 	let mut solver = Adam::new(config);
-	let result = solver.solve(&problem, &manifold, &x0, &mut IdentityPreconditioner, &stopping(10000, 1e-6));
+	let result = solver.solve(
+		&problem,
+		&manifold,
+		&x0,
+		&mut IdentityPreconditioner,
+		&stopping(10000, 1e-6),
+	);
 
 	assert!(
 		result.value < 1e-2,
@@ -472,7 +490,13 @@ fn ridge_regression_lbfgs() {
 	let x0 = Vec64::zeros(n);
 
 	let mut solver = LBFGS::with_default_config();
-	let result = solver.solve(&problem, &manifold, &x0, &mut IdentityPreconditioner, &stopping(500, 1e-10));
+	let result = solver.solve(
+		&problem,
+		&manifold,
+		&x0,
+		&mut IdentityPreconditioner,
+		&stopping(500, 1e-10),
+	);
 
 	assert!(
 		result.converged,
@@ -509,7 +533,13 @@ fn logistic_regression_adam() {
 		..Default::default()
 	};
 	let mut solver = Adam::new(config);
-	let result = solver.solve(&problem, &manifold, &x0, &mut IdentityPreconditioner, &stopping(5000, 1e-6));
+	let result = solver.solve(
+		&problem,
+		&manifold,
+		&x0,
+		&mut IdentityPreconditioner,
+		&stopping(5000, 1e-6),
+	);
 
 	assert!(
 		result.converged,
@@ -530,7 +560,13 @@ fn rayleigh_quotient_lbfgs() {
 	manifold.random_point(&mut x0);
 
 	let mut solver = LBFGS::with_default_config();
-	let result = solver.solve(&problem, &manifold, &x0, &mut IdentityPreconditioner, &stopping(500, 1e-10));
+	let result = solver.solve(
+		&problem,
+		&manifold,
+		&x0,
+		&mut IdentityPreconditioner,
+		&stopping(500, 1e-10),
+	);
 
 	// The converged value should be close to the smallest eigenvalue of A
 	let mut eigenvalues = symmetric_eigenvalues(&a);
@@ -555,7 +591,13 @@ fn rayleigh_quotient_trust_region() {
 	manifold.random_point(&mut x0);
 
 	let mut solver = TrustRegion::with_default_config();
-	let result = solver.solve(&problem, &manifold, &x0, &mut IdentityPreconditioner, &stopping(200, 1e-10));
+	let result = solver.solve(
+		&problem,
+		&manifold,
+		&x0,
+		&mut IdentityPreconditioner,
+		&stopping(200, 1e-10),
+	);
 
 	let mut eigenvalues = symmetric_eigenvalues(&a);
 	eigenvalues.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -581,7 +623,13 @@ fn quadratic_cost_lbfgs() {
 	let x0 = Vec64::zeros(n);
 
 	let mut solver = LBFGS::with_default_config();
-	let result = solver.solve(&problem, &manifold, &x0, &mut IdentityPreconditioner, &stopping(2000, 1e-8));
+	let result = solver.solve(
+		&problem,
+		&manifold,
+		&x0,
+		&mut IdentityPreconditioner,
+		&stopping(2000, 1e-8),
+	);
 
 	assert!(
 		result.converged,
@@ -621,7 +669,13 @@ fn brockett_cost_lbfgs() {
 	manifold.random_point(&mut x0);
 
 	let mut solver = LBFGS::with_default_config();
-	let result = solver.solve(&problem, &manifold, &x0, &mut IdentityPreconditioner, &stopping(500, 1e-8));
+	let result = solver.solve(
+		&problem,
+		&manifold,
+		&x0,
+		&mut IdentityPreconditioner,
+		&stopping(500, 1e-8),
+	);
 
 	// At minimum: f = -sum of p largest eigenvalues
 	let mut eigenvalues = symmetric_eigenvalues(&a);
@@ -651,7 +705,13 @@ fn orthogonal_procrustes_lbfgs() {
 	manifold.random_point(&mut x0);
 
 	let mut solver = LBFGS::with_default_config();
-	let result = solver.solve(&problem, &manifold, &x0, &mut IdentityPreconditioner, &stopping(500, 1e-8));
+	let result = solver.solve(
+		&problem,
+		&manifold,
+		&x0,
+		&mut IdentityPreconditioner,
+		&stopping(500, 1e-8),
+	);
 
 	assert!(
 		result.converged,
@@ -673,7 +733,13 @@ fn orthogonal_procrustes_cg() {
 	manifold.random_point(&mut x0);
 
 	let mut solver = ConjugateGradient::with_default_config();
-	let result = solver.solve(&problem, &manifold, &x0, &mut IdentityPreconditioner, &stopping(2000, 1e-6));
+	let result = solver.solve(
+		&problem,
+		&manifold,
+		&x0,
+		&mut IdentityPreconditioner,
+		&stopping(2000, 1e-6),
+	);
 
 	assert!(
 		result.converged,
@@ -695,7 +761,13 @@ fn ordered_brockett_trust_region() {
 	manifold.random_point(&mut x0);
 
 	let mut solver = TrustRegion::with_default_config();
-	let result = solver.solve(&problem, &manifold, &x0, &mut IdentityPreconditioner, &stopping(200, 1e-8));
+	let result = solver.solve(
+		&problem,
+		&manifold,
+		&x0,
+		&mut IdentityPreconditioner,
+		&stopping(200, 1e-8),
+	);
 
 	assert!(
 		result.converged,
@@ -719,7 +791,13 @@ fn dictionary_learning_lbfgs() {
 	manifold.random_point(&mut x0);
 
 	let mut solver = LBFGS::with_default_config();
-	let result = solver.solve(&problem, &manifold, &x0, &mut IdentityPreconditioner, &stopping(2000, 1e-6));
+	let result = solver.solve(
+		&problem,
+		&manifold,
+		&x0,
+		&mut IdentityPreconditioner,
+		&stopping(2000, 1e-6),
+	);
 
 	assert!(
 		result.converged,
@@ -744,7 +822,13 @@ fn quadratic_cost_sgd() {
 		..SGDConfig::new()
 	};
 	let mut solver = SGD::new(config);
-	let result = solver.solve(&problem, &manifold, &x0, &mut IdentityPreconditioner, &stopping(5000, 1e-4));
+	let result = solver.solve(
+		&problem,
+		&manifold,
+		&x0,
+		&mut IdentityPreconditioner,
+		&stopping(5000, 1e-4),
+	);
 
 	assert!(
 		result.converged,
@@ -764,7 +848,13 @@ fn rosenbrock_newton() {
 	let x0 = Vec64::from_fn(n, |_| 0.8);
 
 	let mut solver = Newton::with_default_config();
-	let result = solver.solve(&problem, &manifold, &x0, &mut IdentityPreconditioner, &stopping(500, 1e-10));
+	let result = solver.solve(
+		&problem,
+		&manifold,
+		&x0,
+		&mut IdentityPreconditioner,
+		&stopping(500, 1e-10),
+	);
 
 	assert!(
 		result.value < 1e-4,
@@ -788,7 +878,13 @@ fn robust_pca_cg() {
 	manifold.random_point(&mut x0);
 
 	let mut solver = ConjugateGradient::with_default_config();
-	let result = solver.solve(&problem, &manifold, &x0, &mut IdentityPreconditioner, &stopping(500, 1e-8));
+	let result = solver.solve(
+		&problem,
+		&manifold,
+		&x0,
+		&mut IdentityPreconditioner,
+		&stopping(500, 1e-8),
+	);
 
 	assert!(
 		result.converged,
@@ -822,7 +918,13 @@ fn nearest_correlation_adam() {
 		&problem, &x0, &mut ws, &mut mws,
 	);
 	let mut solver = Adam::new(config);
-	let result = solver.solve(&problem, &manifold, &x0, &mut IdentityPreconditioner, &stopping(2000, 1e-6));
+	let result = solver.solve(
+		&problem,
+		&manifold,
+		&x0,
+		&mut IdentityPreconditioner,
+		&stopping(2000, 1e-6),
+	);
 	assert!(
 		result.value < initial_cost + 1e-6,
 		"NearestCorrelation Adam: final cost {:.4} >= initial {:.4}",
@@ -843,7 +945,13 @@ fn rosenbrock_known_solution() {
 	let x0 = Vec64::from_fn(n, |_| 0.0);
 
 	let mut solver = LBFGS::with_default_config();
-	let result = solver.solve(&problem, &manifold, &x0, &mut IdentityPreconditioner, &stopping(2000, 1e-10));
+	let result = solver.solve(
+		&problem,
+		&manifold,
+		&x0,
+		&mut IdentityPreconditioner,
+		&stopping(2000, 1e-10),
+	);
 
 	// Known minimum at (1, 1) with f = 0
 	assert!(result.value < 1e-10, "Rosenbrock: f={:.2e}", result.value);
@@ -876,7 +984,13 @@ fn ridge_regression_known_solution() {
 	let x0 = Vec64::zeros(n);
 
 	let mut solver = LBFGS::with_default_config();
-	let result = solver.solve(&problem, &manifold, &x0, &mut IdentityPreconditioner, &stopping(500, 1e-12));
+	let result = solver.solve(
+		&problem,
+		&manifold,
+		&x0,
+		&mut IdentityPreconditioner,
+		&stopping(500, 1e-12),
+	);
 
 	// Closed-form: w* = (X^T X + lambda * m * I)^{-1} X^T y
 	let mut xtx_reg = Mat64::zeros(n, n);
@@ -914,7 +1028,13 @@ fn rayleigh_quotient_finds_eigenvector() {
 	manifold.random_point(&mut x0);
 
 	let mut solver = LBFGS::with_default_config();
-	let result = solver.solve(&problem, &manifold, &x0, &mut IdentityPreconditioner, &stopping(500, 1e-12));
+	let result = solver.solve(
+		&problem,
+		&manifold,
+		&x0,
+		&mut IdentityPreconditioner,
+		&stopping(500, 1e-12),
+	);
 
 	// Verify: A*x = lambda*x at converged point
 	let ax = a.mat_vec(&result.point);
@@ -944,7 +1064,13 @@ fn quadratic_cost_on_sphere_finds_smallest_eigenvalue() {
 	manifold.random_point(&mut x0);
 
 	let mut solver = LBFGS::with_default_config();
-	let result = solver.solve(&problem, &manifold, &x0, &mut IdentityPreconditioner, &stopping(500, 1e-10));
+	let result = solver.solve(
+		&problem,
+		&manifold,
+		&x0,
+		&mut IdentityPreconditioner,
+		&stopping(500, 1e-10),
+	);
 
 	// f(x) = 1/2 x^T A x on sphere. At min: x^T A x = lambda_min
 	// So f_min = lambda_min / 2
@@ -971,7 +1097,13 @@ fn spherical_kmeans_converges_to_data_direction() {
 	manifold.random_point(&mut x0);
 
 	let mut solver = LBFGS::with_default_config();
-	let result = solver.solve(&problem, &manifold, &x0, &mut IdentityPreconditioner, &stopping(200, 1e-10));
+	let result = solver.solve(
+		&problem,
+		&manifold,
+		&x0,
+		&mut IdentityPreconditioner,
+		&stopping(200, 1e-10),
+	);
 
 	// Minimum of f(c) = -(data_sum)^T c is at c = data_sum / ||data_sum||
 	let norm = data_sum.norm_squared().sqrt();

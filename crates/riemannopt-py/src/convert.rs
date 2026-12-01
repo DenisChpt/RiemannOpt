@@ -4,8 +4,7 @@
 //! The hot loop runs entirely in Rust with no Python objects.
 
 use numpy::{
-	PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2,
-	PyUntypedArrayMethods,
+	PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods,
 };
 use pyo3::prelude::*;
 use riemannopt_core::linalg::{MatrixOps, MatrixView, VectorOps};

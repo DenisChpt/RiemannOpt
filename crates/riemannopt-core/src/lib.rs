@@ -18,10 +18,10 @@
 pub mod error;
 pub mod linalg;
 pub mod manifold;
+pub mod preconditioner;
 pub mod problem;
 pub mod solver;
 pub mod types;
-pub mod preconditioner;
 
 // ────────────────────────────────────────────────────────────────────────────
 // Top-level re-exports

@@ -35,7 +35,11 @@ use std::fmt::Debug;
 use std::time::Instant;
 
 use crate::{
-	manifold::Manifold, preconditioner::Preconditioner, problem::Problem, solver::{Solver, SolverResult, StoppingCriterion, TerminationReason}, types::Scalar
+	manifold::Manifold,
+	preconditioner::Preconditioner,
+	problem::Problem,
+	solver::{Solver, SolverResult, StoppingCriterion, TerminationReason},
+	types::Scalar,
 };
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -183,7 +187,7 @@ impl<T: Scalar> Solver<T> for SGD<T> {
 	where
 		M: Manifold<T>,
 		P: Problem<T, M>,
-		Pre: Preconditioner<T, M>
+		Pre: Preconditioner<T, M>,
 	{
 		let start_time = Instant::now();
 

@@ -756,7 +756,7 @@ impl Policy {
 
 #[inline(always)]
 fn dispatch(estimated_flops: usize, threshold: usize) -> Par {
-	if FORCE_SEQUENTIAL.load(Ordering::Relaxed) ||estimated_flops <= threshold {
+	if FORCE_SEQUENTIAL.load(Ordering::Relaxed) || estimated_flops <= threshold {
 		Par::Seq
 	} else {
 		faer::get_global_parallelism()

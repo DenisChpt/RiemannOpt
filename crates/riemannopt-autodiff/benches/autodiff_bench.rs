@@ -105,20 +105,15 @@ fn bench_rayleigh_autodiff_vs_analytical(c: &mut Criterion) {
 		// Analytical
 		{
 			let a_clone = a.clone();
-			let problem = riemannopt_core::problem::sphere::RayleighQuotient::<f64, B>::new(a_clone);
+			let problem =
+				riemannopt_core::problem::sphere::RayleighQuotient::<f64, B>::new(a_clone);
 			let mut ws = problem.create_workspace(&sphere, &point);
 			let mut man_ws = sphere.create_workspace(&point);
-			group.bench_with_input(
-				BenchmarkId::new("analytical", n),
-				&n,
-				|b, _| {
-					b.iter(|| {
-						problem.cost_and_gradient(
-							&sphere, &point, &mut grad, &mut ws, &mut man_ws,
-						)
-					});
-				},
-			);
+			group.bench_with_input(BenchmarkId::new("analytical", n), &n, |b, _| {
+				b.iter(|| {
+					problem.cost_and_gradient(&sphere, &point, &mut grad, &mut ws, &mut man_ws)
+				});
+			});
 		}
 
 		// AutoDiff
@@ -131,20 +126,12 @@ fn bench_rayleigh_autodiff_vs_analytical(c: &mut Criterion) {
 			let mut ws = ad_problem.create_workspace(&sphere, &point);
 			let mut man_ws = sphere.create_workspace(&point);
 			// Warmup
-			ad_problem.cost_and_gradient(
-				&sphere, &point, &mut grad, &mut ws, &mut man_ws,
-			);
-			group.bench_with_input(
-				BenchmarkId::new("autodiff", n),
-				&n,
-				|b, _| {
-					b.iter(|| {
-						ad_problem.cost_and_gradient(
-							&sphere, &point, &mut grad, &mut ws, &mut man_ws,
-						)
-					});
-				},
-			);
+			ad_problem.cost_and_gradient(&sphere, &point, &mut grad, &mut ws, &mut man_ws);
+			group.bench_with_input(BenchmarkId::new("autodiff", n), &n, |b, _| {
+				b.iter(|| {
+					ad_problem.cost_and_gradient(&sphere, &point, &mut grad, &mut ws, &mut man_ws)
+				});
+			});
 		}
 	}
 	group.finish();
@@ -164,23 +151,18 @@ fn bench_ridge_autodiff_vs_analytical(c: &mut Criterion) {
 
 		// Analytical
 		{
-			let problem =
-				riemannopt_core::problem::euclidean::RidgeRegression::<f64, B>::new(
-					x_data.clone(), y.clone(), 0.01,
-				);
+			let problem = riemannopt_core::problem::euclidean::RidgeRegression::<f64, B>::new(
+				x_data.clone(),
+				y.clone(),
+				0.01,
+			);
 			let mut ws = problem.create_workspace(&euclidean, &point);
 			let mut man_ws = euclidean.create_workspace(&point);
-			group.bench_with_input(
-				BenchmarkId::new("analytical", &label),
-				&(m, n),
-				|b, _| {
-					b.iter(|| {
-						problem.cost_and_gradient(
-							&euclidean, &point, &mut grad, &mut ws, &mut man_ws,
-						)
-					});
-				},
-			);
+			group.bench_with_input(BenchmarkId::new("analytical", &label), &(m, n), |b, _| {
+				b.iter(|| {
+					problem.cost_and_gradient(&euclidean, &point, &mut grad, &mut ws, &mut man_ws)
+				});
+			});
 		}
 
 		// AutoDiff
@@ -204,20 +186,18 @@ fn bench_ridge_autodiff_vs_analytical(c: &mut Criterion) {
 			let mut ws = ad_problem.create_workspace(&euclidean, &point);
 			let mut man_ws = euclidean.create_workspace(&point);
 			// Warmup
-			ad_problem.cost_and_gradient(
-				&euclidean, &point, &mut grad, &mut ws, &mut man_ws,
-			);
-			group.bench_with_input(
-				BenchmarkId::new("autodiff", &label),
-				&(m, n),
-				|b, _| {
-					b.iter(|| {
-						ad_problem.cost_and_gradient(
-							&euclidean, &point, &mut grad, &mut ws, &mut man_ws,
-						)
-					});
-				},
-			);
+			ad_problem.cost_and_gradient(&euclidean, &point, &mut grad, &mut ws, &mut man_ws);
+			group.bench_with_input(BenchmarkId::new("autodiff", &label), &(m, n), |b, _| {
+				b.iter(|| {
+					ad_problem.cost_and_gradient(
+						&euclidean,
+						&point,
+						&mut grad,
+						&mut ws,
+						&mut man_ws,
+					)
+				});
+			});
 		}
 	}
 	group.finish();

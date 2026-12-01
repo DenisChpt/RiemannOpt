@@ -47,13 +47,7 @@ enum DiagonalSource<T: Scalar, M: Manifold<T>> {
 	/// Signature: `fn(manifold, point, diagonal_out, manifold_ws)`
 	///
 	/// The closure must write strictly positive values into `diagonal_out`.
-	Dynamic(
-		Box<
-			dyn Fn(&M, &M::Point, &mut M::TangentVector, &mut M::Workspace)
-				+ Send
-				+ Sync,
-		>,
-	),
+	Dynamic(Box<dyn Fn(&M, &M::Point, &mut M::TangentVector, &mut M::Workspace) + Send + Sync>),
 }
 
 /// # Safety

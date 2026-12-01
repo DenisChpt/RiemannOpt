@@ -73,7 +73,11 @@ impl PySolverResult {
 	fn __repr__(&self) -> String {
 		format!(
 			"SolverResult(converged={}, value={:.6e}, iterations={}, duration={:.3}s, reason={})",
-			self.converged, self.value, self.iterations, self.duration_secs, self.termination_reason,
+			self.converged,
+			self.value,
+			self.iterations,
+			self.duration_secs,
+			self.termination_reason,
 		)
 	}
 }

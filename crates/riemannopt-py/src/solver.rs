@@ -1,10 +1,10 @@
 use pyo3::prelude::*;
 
+use riemannopt_core::solver::sgd::MomentumMethod;
 use riemannopt_core::solver::{
 	Adam, AdamConfig, CGConfig, ConjugateGradient, LBFGSConfig, SGDConfig, TrustRegion,
 	TrustRegionConfig, LBFGS, SGD,
 };
-use riemannopt_core::solver::sgd::MomentumMethod;
 
 // ════════════════════════════════════════════════════════════════════════
 //  Dynamic solver enum

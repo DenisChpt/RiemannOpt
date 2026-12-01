@@ -210,8 +210,7 @@ impl<T: Scalar, M: Manifold<T>> Preconditioner<T, M> for LbfgsPreconditioner {
 		for i in (0..m).rev() {
 			let idx = ws.ring_index(i);
 			// αᵢ = ρᵢ ⟨sᵢ, q⟩
-			let a = ws.rho[idx]
-				* manifold.inner_product(point, &ws.s_buf[idx], &ws.q, man_ws);
+			let a = ws.rho[idx] * manifold.inner_product(point, &ws.s_buf[idx], &ws.q, man_ws);
 			ws.alpha[idx] = a;
 			// q ← q − αᵢ yᵢ
 			manifold.axpy_tangent(-a, &ws.y_buf[idx], &mut ws.q);
@@ -225,8 +224,7 @@ impl<T: Scalar, M: Manifold<T>> Preconditioner<T, M> for LbfgsPreconditioner {
 		for i in 0..m {
 			let idx = ws.ring_index(i);
 			// β = ρᵢ ⟨yᵢ, result⟩
-			let beta = ws.rho[idx]
-				* manifold.inner_product(point, &ws.y_buf[idx], result, man_ws);
+			let beta = ws.rho[idx] * manifold.inner_product(point, &ws.y_buf[idx], result, man_ws);
 			// result ← result + (αᵢ − β) sᵢ
 			manifold.axpy_tangent(ws.alpha[idx] - beta, &ws.s_buf[idx], result);
 		}
@@ -276,13 +274,7 @@ impl<T: Scalar, M: Manifold<T>> Preconditioner<T, M> for LbfgsPreconditioner {
 		let slot = ws.head;
 
 		// s_new = T_{old→new}(step)
-		manifold.parallel_transport(
-			old_point,
-			new_point,
-			step,
-			&mut ws.s_buf[slot],
-			man_ws,
-		);
+		manifold.parallel_transport(old_point, new_point, step, &mut ws.s_buf[slot], man_ws);
 
 		// y_new = grad_new − T_{old→new}(grad_old)
 		manifold.parallel_transport(
@@ -293,19 +285,10 @@ impl<T: Scalar, M: Manifold<T>> Preconditioner<T, M> for LbfgsPreconditioner {
 			man_ws,
 		);
 		manifold.copy_tangent(&mut ws.y_buf[slot], new_gradient);
-		manifold.axpy_tangent(
-			-T::one(),
-			&ws.transport_tmp,
-			&mut ws.y_buf[slot],
-		);
+		manifold.axpy_tangent(-T::one(), &ws.transport_tmp, &mut ws.y_buf[slot]);
 
 		// ρ = 1 / ⟨y, s⟩ (with safeguard against near-zero denominator)
-		let sy = manifold.inner_product(
-			new_point,
-			&ws.y_buf[slot],
-			&ws.s_buf[slot],
-			man_ws,
-		);
+		let sy = manifold.inner_product(new_point, &ws.y_buf[slot], &ws.s_buf[slot], man_ws);
 
 		let threshold = T::epsilon() * <T as Scalar>::from_f64(1e6);
 		if sy > threshold {
@@ -317,12 +300,8 @@ impl<T: Scalar, M: Manifold<T>> Preconditioner<T, M> for LbfgsPreconditioner {
 					ws.gamma = <T as Scalar>::from_f64(fixed);
 				}
 				None => {
-					let yy = manifold.inner_product(
-						new_point,
-						&ws.y_buf[slot],
-						&ws.y_buf[slot],
-						man_ws,
-					);
+					let yy =
+						manifold.inner_product(new_point, &ws.y_buf[slot], &ws.y_buf[slot], man_ws);
 					if yy > T::zero() {
 						ws.gamma = sy / yy;
 					}

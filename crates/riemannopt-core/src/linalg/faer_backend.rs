@@ -19,13 +19,7 @@ use faer::linalg::solvers::{DenseSolveCore, Solve};
 use faer::{Col, ColRef, Conj, Mat, MatRef, Side};
 
 use super::traits::{
-	AsElementWise,
-	DecompositionOps,
-	LinAlgBackend,
-	MatrixOps,
-	MatrixView,
-	VectorOps,
-	VectorView,
+	AsElementWise, DecompositionOps, LinAlgBackend, MatrixOps, MatrixView, VectorOps, VectorView,
 };
 use faer::dyn_stack::{MemBuffer, MemStack, StackReq};
 use faer::linalg::householder;

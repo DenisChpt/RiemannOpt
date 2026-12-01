@@ -3,11 +3,11 @@ use pyo3::prelude::*;
 
 use riemannopt_autodiff::{AutoDiffMatProblem, AutoDiffProblem};
 use riemannopt_core::linalg::DefaultBackend;
-use riemannopt_core::problem::QuadraticCost;
 use riemannopt_core::problem::euclidean::Rosenbrock;
 use riemannopt_core::problem::grassmann::BrockettCost;
 use riemannopt_core::problem::sphere::RayleighQuotient;
 use riemannopt_core::problem::stiefel::OrthogonalProcrustes;
+use riemannopt_core::problem::QuadraticCost;
 
 use crate::autodiff::{replay_mat, replay_vec, RecordedGraph};
 use crate::convert::{numpy_1d_to_col, numpy_2d_to_mat, B};
@@ -84,9 +84,8 @@ pub struct PyProblem {
 
 impl PyProblem {
 	pub(crate) fn new_autodiff_vec(graph: RecordedGraph) -> Self {
-		let closure: VecClosure = Box::new(move |session, input_vvar| {
-			replay_vec(&graph, session, input_vvar)
-		});
+		let closure: VecClosure =
+			Box::new(move |session, input_vvar| replay_vec(&graph, session, input_vvar));
 
 		Self {
 			inner: DynProblem::Vec(DynVecProblem::AutoDiff(AutoDiffProblem::new(closure))),
@@ -94,9 +93,8 @@ impl PyProblem {
 	}
 
 	pub(crate) fn new_autodiff_mat(graph: RecordedGraph) -> Self {
-		let closure: MatClosure = Box::new(move |session, input_mvar| {
-			replay_mat(&graph, session, input_mvar)
-		});
+		let closure: MatClosure =
+			Box::new(move |session, input_mvar| replay_mat(&graph, session, input_mvar));
 
 		Self {
 			inner: DynProblem::Mat(DynMatProblem::AutoDiff(AutoDiffMatProblem::new(closure))),

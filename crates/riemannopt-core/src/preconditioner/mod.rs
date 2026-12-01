@@ -34,12 +34,12 @@
 //! number κ(P⁻¹H) ≪ κ(H) when P ≈ H.
 
 pub mod identity;
-pub mod lbfgs;
 pub mod jacobi;
+pub mod lbfgs;
 
 pub use identity::IdentityPreconditioner;
-pub use lbfgs::LbfgsPreconditioner;
 pub use jacobi::JacobiPreconditioner;
+pub use lbfgs::LbfgsPreconditioner;
 
 pub use crate::linalg::AsElementWise;
 

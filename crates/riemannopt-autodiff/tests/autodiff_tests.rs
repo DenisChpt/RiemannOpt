@@ -18,9 +18,7 @@ use riemannopt_core::linalg::{
 use riemannopt_core::manifold::{Euclidean, Grassmann, Manifold, Sphere, Stiefel};
 use riemannopt_core::preconditioner::IdentityPreconditioner;
 use riemannopt_core::problem::Problem;
-use riemannopt_core::solver::{
-	LBFGSConfig, SGDConfig, Solver, StoppingCriterion, LBFGS, SGD,
-};
+use riemannopt_core::solver::{LBFGSConfig, SGDConfig, Solver, StoppingCriterion, LBFGS, SGD};
 
 use riemannopt_autodiff::{AdSession, AutoDiffMatProblem, AutoDiffProblem, SVar, VVar};
 
@@ -56,12 +54,7 @@ fn random_matrix(r: usize, c: usize) -> Mat64 {
 
 /// Central finite-difference check for a scalar function of a vector.
 /// Returns the max relative error between `grad` and finite-diff.
-fn fd_check_vector(
-	f: impl Fn(&Vec64) -> f64,
-	x: &Vec64,
-	grad: &Vec64,
-	h: f64,
-) -> f64 {
+fn fd_check_vector(f: impl Fn(&Vec64) -> f64, x: &Vec64, grad: &Vec64, h: f64) -> f64 {
 	let n = x.len();
 	let mut max_err = 0.0_f64;
 	let mut x_plus = x.clone();
@@ -81,10 +74,7 @@ fn fd_check_vector(
 }
 
 /// Run forward+backward on a session, return (cost, gradient).
-fn eval_grad(
-	f: impl Fn(&mut AdSession<f64, B>, VVar) -> SVar,
-	x: &Vec64,
-) -> (f64, Vec64) {
+fn eval_grad(f: impl Fn(&mut AdSession<f64, B>, VVar) -> SVar, x: &Vec64) -> (f64, Vec64) {
 	let mut session = AdSession::<f64, B>::new();
 	let xv = session.input_vector(x);
 	let loss = f(&mut session, xv);
@@ -140,7 +130,11 @@ fn backward_mul_s() {
 		},
 		&x,
 	);
-	assert_relative_eq!(VectorView::get(&grad, 0), 2.0 * VectorView::get(&x, 0), epsilon = 1e-10);
+	assert_relative_eq!(
+		VectorView::get(&grad, 0),
+		2.0 * VectorView::get(&x, 0),
+		epsilon = 1e-10
+	);
 }
 
 #[test]
@@ -224,7 +218,11 @@ fn backward_sin_cos_s() {
 		},
 		&x,
 	);
-	assert_relative_eq!(VectorView::get(&grad_sin, 0), 1.0_f64.cos(), epsilon = 1e-10);
+	assert_relative_eq!(
+		VectorView::get(&grad_sin, 0),
+		1.0_f64.cos(),
+		epsilon = 1e-10
+	);
 
 	// cos(x)
 	let (_, grad_cos) = eval_grad(
@@ -234,7 +232,11 @@ fn backward_sin_cos_s() {
 		},
 		&x,
 	);
-	assert_relative_eq!(VectorView::get(&grad_cos, 0), -1.0_f64.sin(), epsilon = 1e-10);
+	assert_relative_eq!(
+		VectorView::get(&grad_cos, 0),
+		-1.0_f64.sin(),
+		epsilon = 1e-10
+	);
 }
 
 #[test]
@@ -296,7 +298,11 @@ fn backward_sub_v() {
 	);
 	// d/dx ||x - c||^2 = 2(x - c)
 	for i in 0..5 {
-		assert_relative_eq!(VectorView::get(&grad, i), 2.0 * (VectorView::get(&x, i) - VectorView::get(&c, i)), epsilon = 1e-10);
+		assert_relative_eq!(
+			VectorView::get(&grad, i),
+			2.0 * (VectorView::get(&x, i) - VectorView::get(&c, i)),
+			epsilon = 1e-10
+		);
 	}
 }
 
@@ -312,7 +318,11 @@ fn backward_component_mul_v() {
 	);
 	// d/dx_i (x_i^2) = 2*x_i
 	for i in 0..4 {
-		assert_relative_eq!(VectorView::get(&grad, i), 2.0 * VectorView::get(&x, i), epsilon = 1e-10);
+		assert_relative_eq!(
+			VectorView::get(&grad, i),
+			2.0 * VectorView::get(&x, i),
+			epsilon = 1e-10
+		);
 	}
 }
 
@@ -341,7 +351,11 @@ fn backward_dot_v() {
 	);
 	// d/dx ||x||^2 = 2x
 	for i in 0..5 {
-		assert_relative_eq!(VectorView::get(&grad, i), 2.0 * VectorView::get(&x, i), epsilon = 1e-10);
+		assert_relative_eq!(
+			VectorView::get(&grad, i),
+			2.0 * VectorView::get(&x, i),
+			epsilon = 1e-10
+		);
 	}
 }
 
@@ -352,7 +366,11 @@ fn backward_norm_v() {
 	let (_, grad) = eval_grad(|s, xv| s.norm_v(xv), &x);
 	// d/dx ||x|| = x / ||x||
 	for i in 0..5 {
-		assert_relative_eq!(VectorView::get(&grad, i), VectorView::get(&x, i) / norm_x, epsilon = 1e-8);
+		assert_relative_eq!(
+			VectorView::get(&grad, i),
+			VectorView::get(&x, i) / norm_x,
+			epsilon = 1e-8
+		);
 	}
 }
 
@@ -361,7 +379,11 @@ fn backward_norm_sq_v() {
 	let x = random_vector(5);
 	let (_, grad) = eval_grad(|s, xv| s.norm_sq_v(xv), &x);
 	for i in 0..5 {
-		assert_relative_eq!(VectorView::get(&grad, i), 2.0 * VectorView::get(&x, i), epsilon = 1e-10);
+		assert_relative_eq!(
+			VectorView::get(&grad, i),
+			2.0 * VectorView::get(&x, i),
+			epsilon = 1e-10
+		);
 	}
 }
 
@@ -410,7 +432,11 @@ fn backward_mat_vec() {
 	let mut expected = VectorOps::zeros(n);
 	a.mat_t_vec_axpy(2.0, &ax, 0.0, &mut expected);
 	for i in 0..n {
-		assert_relative_eq!(VectorView::get(&grad, i), VectorView::get(&expected, i), epsilon = 1e-8);
+		assert_relative_eq!(
+			VectorView::get(&grad, i),
+			VectorView::get(&expected, i),
+			epsilon = 1e-8
+		);
 	}
 }
 
@@ -442,7 +468,11 @@ fn backward_trace_m() {
 	let a_t = a.transpose_to_owned();
 	for i in 0..n {
 		for j in 0..n {
-			assert_relative_eq!(MatrixView::get(grad, i, j), MatrixView::get(&a_t, i, j), epsilon = 1e-8);
+			assert_relative_eq!(
+				MatrixView::get(grad, i, j),
+				MatrixView::get(&a_t, i, j),
+				epsilon = 1e-8
+			);
 		}
 	}
 }
@@ -463,7 +493,11 @@ fn backward_frob_dot_m() {
 	// d/dX <X, A>_F = A
 	for i in 0..n {
 		for j in 0..n {
-			assert_relative_eq!(MatrixView::get(grad, i, j), MatrixView::get(&a, i, j), epsilon = 1e-10);
+			assert_relative_eq!(
+				MatrixView::get(grad, i, j),
+				MatrixView::get(&a, i, j),
+				epsilon = 1e-10
+			);
 		}
 	}
 }
@@ -490,7 +524,11 @@ fn composed_quadratic_form() {
 	let mut ax = VectorOps::zeros(n);
 	a.mat_vec_into(&x, &mut ax);
 	for i in 0..n {
-		assert_relative_eq!(VectorView::get(&grad, i), 2.0 * VectorView::get(&ax, i), epsilon = 1e-8);
+		assert_relative_eq!(
+			VectorView::get(&grad, i),
+			2.0 * VectorView::get(&ax, i),
+			epsilon = 1e-8
+		);
 	}
 	// Cost check
 	let expected_cost = x.dot(&ax);
@@ -643,20 +681,19 @@ fn autodiff_vs_rayleigh_quotient() {
 	for _ in 0..5 {
 		sphere.random_point(&mut point);
 
-		let cost_ad = ad_problem.cost_and_gradient(
-			&sphere, &point, &mut grad_ad, &mut ws_ad, &mut man_ws,
-		);
+		let cost_ad =
+			ad_problem.cost_and_gradient(&sphere, &point, &mut grad_ad, &mut ws_ad, &mut man_ws);
 		let cost_hand = hand_problem.cost_and_gradient(
-			&sphere, &point, &mut grad_hand, &mut ws_hand, &mut man_ws,
+			&sphere,
+			&point,
+			&mut grad_hand,
+			&mut ws_hand,
+			&mut man_ws,
 		);
 
 		assert_relative_eq!(cost_ad, cost_hand, epsilon = 1e-10);
 		for i in 0..n {
-			assert_relative_eq!(
-				grad_ad.get(i),
-				grad_hand.get(i),
-				epsilon = 1e-8,
-			);
+			assert_relative_eq!(grad_ad.get(i), grad_hand.get(i), epsilon = 1e-8,);
 		}
 	}
 }
@@ -696,8 +733,7 @@ fn autodiff_vs_rosenbrock() {
 		cost
 	});
 
-	let hand_problem =
-		riemannopt_core::problem::euclidean::Rosenbrock::<f64, B>::new();
+	let hand_problem = riemannopt_core::problem::euclidean::Rosenbrock::<f64, B>::new();
 
 	let mut point = euclidean.allocate_point();
 	let mut grad_ad = euclidean.allocate_tangent();
@@ -708,16 +744,23 @@ fn autodiff_vs_rosenbrock() {
 
 	for _ in 0..5 {
 		euclidean.random_point(&mut point);
-		let cost_ad = ad_problem.cost_and_gradient(
-			&euclidean, &point, &mut grad_ad, &mut ws_ad, &mut man_ws,
-		);
+		let cost_ad =
+			ad_problem.cost_and_gradient(&euclidean, &point, &mut grad_ad, &mut ws_ad, &mut man_ws);
 		let cost_hand = hand_problem.cost_and_gradient(
-			&euclidean, &point, &mut grad_hand, &mut ws_hand, &mut man_ws,
+			&euclidean,
+			&point,
+			&mut grad_hand,
+			&mut ws_hand,
+			&mut man_ws,
 		);
 
 		assert_relative_eq!(cost_ad, cost_hand, epsilon = 1e-8);
 		for i in 0..n {
-			assert_relative_eq!(VectorView::get(&grad_ad, i), VectorView::get(&grad_hand, i), epsilon = 1e-6);
+			assert_relative_eq!(
+				VectorView::get(&grad_ad, i),
+				VectorView::get(&grad_hand, i),
+				epsilon = 1e-6
+			);
 		}
 	}
 }
@@ -748,9 +791,7 @@ fn autodiff_vs_ridge_regression() {
 	});
 
 	let hand_problem =
-		riemannopt_core::problem::euclidean::RidgeRegression::<f64, B>::new(
-			x_data, y, lambda,
-		);
+		riemannopt_core::problem::euclidean::RidgeRegression::<f64, B>::new(x_data, y, lambda);
 
 	let euclidean = Euclidean::<f64, B>::new(n);
 	let mut point = random_vector(n);
@@ -762,16 +803,23 @@ fn autodiff_vs_ridge_regression() {
 
 	for _ in 0..5 {
 		euclidean.random_point(&mut point);
-		let cost_ad = ad_problem.cost_and_gradient(
-			&euclidean, &point, &mut grad_ad, &mut ws_ad, &mut man_ws,
-		);
+		let cost_ad =
+			ad_problem.cost_and_gradient(&euclidean, &point, &mut grad_ad, &mut ws_ad, &mut man_ws);
 		let cost_hand = hand_problem.cost_and_gradient(
-			&euclidean, &point, &mut grad_hand, &mut ws_hand, &mut man_ws,
+			&euclidean,
+			&point,
+			&mut grad_hand,
+			&mut ws_hand,
+			&mut man_ws,
 		);
 
 		assert_relative_eq!(cost_ad, cost_hand, epsilon = 1e-8);
 		for i in 0..n {
-			assert_relative_eq!(VectorView::get(&grad_ad, i), VectorView::get(&grad_hand, i), epsilon = 1e-6);
+			assert_relative_eq!(
+				VectorView::get(&grad_ad, i),
+				VectorView::get(&grad_hand, i),
+				epsilon = 1e-6
+			);
 		}
 	}
 }
@@ -795,11 +843,10 @@ fn autodiff_mat_problem_procrustes() {
 		s.mul_s(half, nsq)
 	});
 
-	let hand_problem =
-		riemannopt_core::problem::stiefel::OrthogonalProcrustes::<f64, B>::new(
-			a.clone(),
-			b.clone(),
-		);
+	let hand_problem = riemannopt_core::problem::stiefel::OrthogonalProcrustes::<f64, B>::new(
+		a.clone(),
+		b.clone(),
+	);
 
 	let stiefel = Stiefel::<f64, B>::new(n, p);
 	let mut point = stiefel.allocate_point();
@@ -811,11 +858,14 @@ fn autodiff_mat_problem_procrustes() {
 
 	for _ in 0..3 {
 		stiefel.random_point(&mut point);
-		let cost_ad = ad_problem.cost_and_gradient(
-			&stiefel, &point, &mut grad_ad, &mut ws_ad, &mut man_ws,
-		);
+		let cost_ad =
+			ad_problem.cost_and_gradient(&stiefel, &point, &mut grad_ad, &mut ws_ad, &mut man_ws);
 		let cost_hand = hand_problem.cost_and_gradient(
-			&stiefel, &point, &mut grad_hand, &mut ws_hand, &mut man_ws,
+			&stiefel,
+			&point,
+			&mut grad_hand,
+			&mut ws_hand,
+			&mut man_ws,
 		);
 
 		assert_relative_eq!(cost_ad, cost_hand, epsilon = 1e-8);
@@ -837,15 +887,14 @@ fn autodiff_mat_problem_brockett_grassmann() {
 	let ad_problem = AutoDiffMatProblem::<f64, B, _>::new(move |s, ym| {
 		let am = s.constant_matrix(&a_cl);
 		let ay = s.mat_mul(am, ym); // AY  (n × p)
-		// Y^T * AY is p×p.  Need transpose of Y.
+									// Y^T * AY is p×p.  Need transpose of Y.
 		let yt = s.transpose_m(ym); // p × n
 		let ytay = s.mat_mul(yt, ay); // p × p
 		let tr = s.trace_m(ytay);
 		s.neg_s(tr) // -tr(Y^T A Y)
 	});
 
-	let hand_problem =
-		riemannopt_core::problem::grassmann::BrockettCost::<f64, B>::new(a.clone());
+	let hand_problem = riemannopt_core::problem::grassmann::BrockettCost::<f64, B>::new(a.clone());
 
 	let grassmann = Grassmann::<f64, B>::new(n, p);
 	let mut point = grassmann.allocate_point();
@@ -857,11 +906,14 @@ fn autodiff_mat_problem_brockett_grassmann() {
 
 	for _ in 0..3 {
 		grassmann.random_point(&mut point);
-		let cost_ad = ad_problem.cost_and_gradient(
-			&grassmann, &point, &mut grad_ad, &mut ws_ad, &mut man_ws,
-		);
+		let cost_ad =
+			ad_problem.cost_and_gradient(&grassmann, &point, &mut grad_ad, &mut ws_ad, &mut man_ws);
 		let cost_hand = hand_problem.cost_and_gradient(
-			&grassmann, &point, &mut grad_hand, &mut ws_hand, &mut man_ws,
+			&grassmann,
+			&point,
+			&mut grad_hand,
+			&mut ws_hand,
+			&mut man_ws,
 		);
 
 		assert_relative_eq!(cost_ad, cost_hand, epsilon = 1e-8);
@@ -921,8 +973,7 @@ fn solver_sgd_sphere_rayleigh() {
 	assert!(
 		result.converged,
 		"SGD did not converge: {:?}, grad_norm = {:?}",
-		result.termination_reason,
-		result.gradient_norm
+		result.termination_reason, result.gradient_norm
 	);
 }
 
@@ -972,11 +1023,7 @@ fn solver_lbfgs_euclidean_rosenbrock() {
 		result.termination_reason, result.value
 	);
 	// Minimum is at (1, 1) with f = 0
-	assert!(
-		result.value < 1e-8,
-		"Final cost too high: {}",
-		result.value
-	);
+	assert!(result.value < 1e-8, "Final cost too high: {}", result.value);
 }
 
 #[test]
@@ -1057,7 +1104,10 @@ fn zero_alloc_second_iteration() {
 	session.backward(loss);
 
 	let caps_after_second = session.arena_capacities();
-	assert_eq!(caps_after_second, caps_after_first, "arena grew on second iteration");
+	assert_eq!(
+		caps_after_second, caps_after_first,
+		"arena grew on second iteration"
+	);
 }
 
 // ════════════════════════════════════════════════════════════════════════
@@ -1070,7 +1120,11 @@ fn edge_case_same_var_twice() {
 	let x = random_vector(4);
 	let (_, grad) = eval_grad(|s, xv| s.dot(xv, xv), &x);
 	for i in 0..4 {
-		assert_relative_eq!(VectorView::get(&grad, i), 2.0 * VectorView::get(&x, i), epsilon = 1e-10);
+		assert_relative_eq!(
+			VectorView::get(&grad, i),
+			2.0 * VectorView::get(&x, i),
+			epsilon = 1e-10
+		);
 	}
 }
 
