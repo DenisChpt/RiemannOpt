@@ -6,6 +6,7 @@ mod common;
 
 use common::{B, Mat64, Vec64, random_matrix, random_spd, random_symmetric, random_vector, rng};
 use rand::rngs::StdRng;
+use riemannopt_core::linalg::VectorView;
 use riemannopt_core::manifold::psd_cone::PSDCone;
 use riemannopt_core::manifold::{
 	Euclidean, Grassmann, Hyperbolic, Manifold, Oblique, Product, SPD, Sphere, Stiefel,
@@ -363,41 +364,70 @@ fn gaussian_mixture_covariance() {
 
 // ── Hyperbolic ──────────────────────────────────────────────────────────────
 
+fn points_in_ball(rng: &mut StdRng, count: usize, n: usize, radius: f64) -> Vec<Vec64> {
+	(0..count)
+		.map(|_| {
+			let v = random_vector(rng, n);
+			let scale = radius / (1.0 + v.norm());
+			Vec64::from_fn(n, |i| scale * v[i])
+		})
+		.collect()
+}
+
+/// The vector transport of the Poincaré ball is the exact parallel
+/// transport, so the finite-difference Hessian check is valid.
 #[test]
-#[ignore = "the gradient disagrees with finite differences"]
-fn poincare_embedding() {
-	check_problem(
-		&Hyperbolic::<f64, B>::new(3),
-		|rng| {
-			let small = |rng: &mut StdRng| {
-				let v = random_vector(rng, 3);
-				Vec64::from_fn(3, |i| 0.2 * v[i])
-			};
-			PoincareEmbedding::<f64, B>::new(vec![small(rng), small(rng)], vec![small(rng)], 0.5)
-		},
-		false,
-	);
+fn quadratic_cost_on_hyperbolic() {
+	for curvature in [-1.0, -0.5] {
+		check_problem(
+			&Hyperbolic::<f64, B>::with_curvature(4, curvature),
+			|rng| {
+				QuadraticCost::<f64, B>::new(random_symmetric(rng, 4), random_vector(rng, 4), 0.0)
+			},
+			true,
+		);
+	}
 }
 
 #[test]
-#[ignore = "the gradient disagrees with finite differences"]
+fn poincare_embedding() {
+	for curvature in [-1.0, -0.5] {
+		let space = Hyperbolic::<f64, B>::with_curvature(3, curvature);
+		check_problem(
+			&space,
+			|rng| {
+				PoincareEmbedding::<f64, B>::new(
+					space.clone(),
+					points_in_ball(rng, 2, 3, 0.8),
+					points_in_ball(rng, 3, 3, 0.8),
+				)
+			},
+			false,
+		);
+	}
+}
+
+#[test]
 fn hyperbolic_logistic_regression() {
-	check_problem(
-		&Hyperbolic::<f64, B>::new(3),
-		|rng| {
-			let data = (0..6)
-				.map(|_| {
-					let v = random_vector(rng, 3);
-					Vec64::from_fn(3, |i| 0.2 * v[i])
-				})
-				.collect();
-			let labels = (0..6)
-				.map(|i| if i % 2 == 0 { 1.0 } else { -1.0 })
-				.collect();
-			HyperbolicLogisticRegression::<f64, B>::new(data, labels, random_vector(rng, 3), 0.1)
-		},
-		false,
-	);
+	for curvature in [-1.0, -0.5] {
+		let space = Hyperbolic::<f64, B>::with_curvature(3, curvature);
+		check_problem(
+			&space,
+			|rng| {
+				let labels = (0..6)
+					.map(|i| if i % 2 == 0 { 1.0 } else { -1.0 })
+					.collect();
+				HyperbolicLogisticRegression::<f64, B>::new(
+					space.clone(),
+					points_in_ball(rng, 6, 3, 0.9),
+					labels,
+					random_vector(rng, 3),
+					0.1,
+				)
+			},
+			false,
+		);
+	}
 }
 
 // ── PSD cone ────────────────────────────────────────────────────────────────

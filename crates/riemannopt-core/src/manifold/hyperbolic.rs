@@ -1,45 +1,50 @@
-//! # Hyperbolic Manifold ℍⁿ
+//! # Hyperbolic space ℍⁿ, Poincaré ball model
 //!
-//! The hyperbolic manifold ℍⁿ is the n-dimensional hyperbolic space, a complete
-//! Riemannian manifold with constant negative sectional curvature. It provides
-//! a natural geometry for hierarchical and tree-like data structures.
-//!
-//! ## Mathematical Definition (Poincaré Ball Model)
+//! For a curvature K = −c < 0, the Poincaré ball is
+//! 𝔹ⁿ_c = {x ∈ ℝⁿ : c‖x‖² < 1} with the conformal metric
 //!
 //! ```text
-//! 𝔹ⁿ = {x ∈ ℝⁿ : ‖x‖ < √(-1/K)}
+//! g_x = λ_x² ⟨·, ·⟩,   λ_x = 2 / (1 − c‖x‖²).
 //! ```
-//! with metric tensor:
+//!
+//! It is an open subset of ℝⁿ, so T_x 𝔹 = ℝⁿ and no projection is needed.
+//! The operations are expressed with the Möbius addition
+//!
 //! ```text
-//! g_x = λ(x)² · g_E
+//! x ⊕ y = ((1 + 2c⟨x,y⟩ + c‖y‖²) x + (1 − c‖x‖²) y) / (1 + 2c⟨x,y⟩ + c²‖x‖²‖y‖²)
 //! ```
-//! where λ(x) = 2/√(-K) / (1 + K‖x‖²) is the conformal factor, and K < 0.
+//!
+//! | Object | Formula |
+//! |---|---|
+//! | Riemannian gradient | ∇f / λ_x² |
+//! | Hessian | ∇²f[ξ]/λ_x² + (c/λ_x)(⟨x,∇f⟩ξ − ⟨x,ξ⟩∇f − ⟨ξ,∇f⟩x) |
+//! | Retraction = exponential map | x ⊕ (tanh(√c λ_x ‖v‖/2) v / (√c‖v‖)) |
+//! | Inverse retraction = logarithm | (2/(√c λ_x)) artanh(√c‖w‖) w/‖w‖, w = (−x) ⊕ y |
+//! | Vector transport = parallel transport | (λ_x/λ_y) gyr[y, −x] v |
+//! | Distance | (2/√c) artanh(√c ‖(−x) ⊕ y‖) |
+//!
+//! References: Ganea, Bécigneul & Hofmann, "Hyperbolic neural networks",
+//! NeurIPS (2018), §2; Ungar, *A Gyrovector Space Approach to Hyperbolic
+//! Geometry* (2008); Manopt's `poincareballfactory` (c = 1). The Hessian
+//! follows from the Christoffel symbols of a conformal metric e^{2ω}δ with
+//! ∇ω = cλ_x x.
 
 use num_traits::Float;
-use rand_distr::{Distribution, StandardNormal};
 use std::fmt::{self, Debug};
 use std::marker::PhantomData;
 
 use crate::{
 	linalg::{LinAlgBackend, VectorOps, VectorView},
-	manifold::Manifold,
+	manifold::{Manifold, utils},
 	types::Scalar,
 };
 
-/// Default boundary tolerance for Poincaré ball boundary stability
-const DEFAULT_BOUNDARY_TOLERANCE: f64 = 1e-6;
-
-/// Safety margin for projection to ensure points stay well inside the ball
-const PROJECTION_SAFETY_MARGIN: f64 = 0.999;
-
-/// The hyperbolic manifold ℍⁿ using the Poincaré ball model.
-///
-/// Generic over scalar type `T` and linear algebra backend `B`.
+/// Hyperbolic space ℍⁿ of curvature −c in the Poincaré ball model.
 #[derive(Clone)]
 pub struct Hyperbolic<T: Scalar = f64, B: LinAlgBackend<T> = crate::linalg::DefaultBackend> {
 	n: usize,
-	boundary_tolerance: T,
-	curvature: T,
+	/// c = −K > 0.
+	c: T,
 	_phantom: PhantomData<B>,
 }
 
@@ -47,70 +52,154 @@ impl<T: Scalar, B: LinAlgBackend<T>> Debug for Hyperbolic<T, B> {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		write!(
 			f,
-			"Hyperbolic ℍ^{} (Poincaré ball, K={})",
-			self.n, self.curvature
+			"Hyperbolic ℍ^{} (Poincaré ball, K = −{})",
+			self.n, self.c
 		)
 	}
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> Hyperbolic<T, B> {
-	/// Creates a new hyperbolic manifold ℍⁿ with standard curvature -1.
-	#[inline]
+	/// Creates ℍⁿ with curvature −1 (the unit ball).
+	///
+	/// # Panics
+	///
+	/// Panics if n = 0.
 	pub fn new(n: usize) -> Self {
-		assert!(n > 0, "Hyperbolic manifold requires dimension n ≥ 1");
-		Self {
-			n,
-			boundary_tolerance: <T as Scalar>::from_f64(DEFAULT_BOUNDARY_TOLERANCE),
-			curvature: -T::one(),
-			_phantom: PhantomData,
-		}
+		Self::with_curvature(n, -T::one())
 	}
 
-	/// Creates a hyperbolic manifold with custom parameters.
-	pub fn with_parameters(n: usize, boundary_tolerance: T, curvature: T) -> Self {
+	/// Creates ℍⁿ with the given curvature K < 0, i.e. the ball of radius
+	/// 1/√(−K).
+	///
+	/// # Panics
+	///
+	/// Panics if n = 0 or K ≥ 0.
+	pub fn with_curvature(n: usize, curvature: T) -> Self {
 		assert!(n > 0, "Hyperbolic manifold requires dimension n ≥ 1");
-		assert!(
-			boundary_tolerance > T::zero() && boundary_tolerance < T::one(),
-			"Boundary tolerance must be in (0, 1)"
-		);
 		assert!(
 			curvature < T::zero(),
-			"Curvature must be strictly negative for hyperbolic space"
+			"hyperbolic space has negative curvature"
 		);
 		Self {
 			n,
-			boundary_tolerance,
-			curvature,
+			c: -curvature,
 			_phantom: PhantomData,
 		}
 	}
 
-	/// Computes the conformal factor λ(x).
-	#[inline]
-	fn conformal_factor(&self, point: &B::Vector) -> T {
-		let norm_squared = point.norm_squared();
-		let neg_curv = -self.curvature;
-		let sqrt_neg_curv = <T as Float>::sqrt(neg_curv);
-		let two = <T as Scalar>::from_f64(2.0);
-		(two / sqrt_neg_curv) / (T::one() - norm_squared / neg_curv)
-	}
-
-	/// Validates if a point is safely inside the Poincaré ball.
-	#[inline]
-	pub fn is_in_poincare_ball(&self, point: &B::Vector, tolerance: T) -> bool {
-		if VectorView::len(point) != self.n {
-			return false;
-		}
-		let norm_squared = point.norm_squared();
-		let ball_radius = <T as Float>::sqrt(T::one() / (-self.curvature));
-		let boundary = ball_radius - tolerance;
-		norm_squared < boundary * boundary
+	/// The sectional curvature K = −c.
+	pub fn curvature(&self) -> T {
+		-self.c
 	}
 }
 
-// ════════════════════════════════════════════════════════════════════════════
-//  Manifold trait implementation — hot path, zero alloc, no Result
-// ════════════════════════════════════════════════════════════════════════════
+impl<T, B> Hyperbolic<T, B>
+where
+	T: Scalar + Float,
+	B: LinAlgBackend<T>,
+{
+	/// Conformal factor λ_x = 2 / (1 − c‖x‖²).
+	#[inline]
+	pub fn conformal_factor(&self, x: &B::Vector) -> T {
+		<T as Scalar>::from_f64(2.0) / (T::one() - self.c * x.norm_squared())
+	}
+
+	/// Möbius addition `result ← x ⊕ y`.
+	pub fn mobius_add(&self, x: &B::Vector, y: &B::Vector, result: &mut B::Vector) {
+		let c = self.c;
+		let two = <T as Scalar>::from_f64(2.0);
+		let xy = x.dot(y);
+		let (x2, y2) = (x.norm_squared(), y.norm_squared());
+		let denom = T::one() + two * c * xy + c * c * x2 * y2;
+		result.copy_from(x);
+		result.scale_mut((T::one() + two * c * xy + c * y2) / denom);
+		result.axpy((T::one() - c * x2) / denom, y, T::one());
+	}
+
+	/// `result ← (−x) ⊕ y`, the Möbius difference.
+	fn mobius_sub_from(&self, x: &B::Vector, y: &B::Vector, result: &mut B::Vector) {
+		let c = self.c;
+		let two = <T as Scalar>::from_f64(2.0);
+		let xy = -x.dot(y);
+		let (x2, y2) = (x.norm_squared(), y.norm_squared());
+		let denom = T::one() + two * c * xy + c * c * x2 * y2;
+		result.copy_from(x);
+		result.scale_mut(-(T::one() + two * c * xy + c * y2) / denom);
+		result.axpy((T::one() - c * x2) / denom, y, T::one());
+	}
+
+	/// `result ← gyr[u, v] w`, the gyration (a rotation, linear in w), in
+	/// the closed form of geoopt's `_gyration`:
+	/// gyr[u, v]w = w + 2(a u + b v)/d with
+	/// a = −c²⟨u,w⟩‖v‖² + c⟨v,w⟩ + 2c²⟨u,v⟩⟨v,w⟩, b = −c²⟨v,w⟩‖u‖² − c⟨u,w⟩,
+	/// d = 1 + 2c⟨u,v⟩ + c²‖u‖²‖v‖².
+	fn gyration(&self, u: &B::Vector, v: &B::Vector, w: &B::Vector, result: &mut B::Vector) {
+		let c = self.c;
+		let two = <T as Scalar>::from_f64(2.0);
+		let (u2, v2, uv, uw, vw) = (
+			u.norm_squared(),
+			v.norm_squared(),
+			u.dot(v),
+			u.dot(w),
+			v.dot(w),
+		);
+		let a = -c * c * uw * v2 + c * vw + two * c * c * uv * vw;
+		let b = -c * c * vw * u2 - c * uw;
+		let d = T::one() + two * c * uv + c * c * u2 * v2;
+		result.copy_from(w);
+		result.axpy(two * a / d, u, T::one());
+		result.axpy(two * b / d, v, T::one());
+	}
+
+	/// artanh(t)/t, with its Taylor expansion 1 + t²/3 for small t.
+	#[inline]
+	fn artanh_over(t: T) -> T {
+		if t < T::SMALL_ANGLE_THRESHOLD {
+			T::one() + t * t / <T as Scalar>::from_f64(3.0)
+		} else {
+			Float::atanh(t) / t
+		}
+	}
+
+	/// tanh(t)/t, with its Taylor expansion 1 − t²/3 for small t.
+	#[inline]
+	fn tanh_over(t: T) -> T {
+		if t < T::SMALL_ANGLE_THRESHOLD {
+			T::one() - t * t / <T as Scalar>::from_f64(3.0)
+		} else {
+			Float::tanh(t) / t
+		}
+	}
+
+	/// Euclidean gradient ∇_x d(x, y) of the geodesic distance, from
+	/// d = (1/√c) arcosh(γ), γ = 1 + 2cδ/(αβ), α = 1 − c‖x‖², β = 1 − c‖y‖²,
+	/// δ = ‖x − y‖²:
+	/// ∇_x d = 4√c/(αβ √(γ² − 1)) · ((x − y) + (cδ/α) x).
+	///
+	/// d is not differentiable at x = y; the gradient is then set to zero.
+	pub fn distance_euclidean_gradient(
+		&self,
+		x: &B::Vector,
+		y: &B::Vector,
+		result: &mut B::Vector,
+	) {
+		let c = self.c;
+		let alpha = T::one() - c * x.norm_squared();
+		let beta = T::one() - c * y.norm_squared();
+		result.copy_from(x);
+		result.sub_assign(y);
+		let delta = result.norm_squared();
+		if delta == T::zero() {
+			return;
+		}
+		// γ² − 1 = (γ − 1)(γ + 1) with γ − 1 = 2cδ/(αβ) computed exactly.
+		let gm1 = <T as Scalar>::from_f64(2.0) * c * delta / (alpha * beta);
+		let root = Float::sqrt(gm1 * (gm1 + <T as Scalar>::from_f64(2.0)));
+		let scale = <T as Scalar>::from_f64(4.0) * Float::sqrt(c) / (alpha * beta * root);
+		result.axpy(c * delta / alpha, x, T::one());
+		result.scale_mut(scale);
+	}
+}
 
 impl<T, B> Manifold<T> for Hyperbolic<T, B>
 where
@@ -119,49 +208,43 @@ where
 {
 	type Point = B::Vector;
 	type TangentVector = B::Vector;
-	type Workspace = ();
+	type Workspace = B::Vector;
 
-	#[inline]
-	fn create_workspace(&self, _proto_point: &Self::Point) -> Self::Workspace {}
+	/// One n-vector of scratch for the Möbius operations.
+	fn create_workspace(&self, _proto_point: &Self::Point) -> Self::Workspace {
+		B::Vector::zeros(self.n)
+	}
 
-	#[inline]
 	fn name(&self) -> &str {
 		"Hyperbolic"
 	}
 
-	#[inline]
 	fn dimension(&self) -> usize {
 		self.n
 	}
 
-	#[inline]
+	/// c‖x‖² ≤ 1 − tol.
 	fn is_point_on_manifold(&self, point: &Self::Point, tol: T) -> bool {
-		self.is_in_poincare_ball(point, tol)
+		VectorView::len(point) == self.n && self.c * point.norm_squared() <= T::one() - tol
 	}
 
-	#[inline]
+	/// Every vector of ℝⁿ is tangent.
 	fn is_vector_in_tangent_space(
 		&self,
 		_point: &Self::Point,
 		vector: &Self::TangentVector,
 		_tol: T,
 	) -> bool {
-		// In the Poincaré ball, the tangent space is the entire ambient space ℝⁿ
 		VectorView::len(vector) == self.n
 	}
 
-	#[inline]
+	/// Radial projection into the ball of radius (1 − √ε)/√c when outside it.
 	fn project_point(&self, point: &Self::Point, result: &mut Self::Point) {
+		let max_norm = (T::one() - Float::sqrt(T::EPSILON)) / Float::sqrt(self.c);
 		let norm = point.norm();
-		let neg_curv = -self.curvature;
-		let ball_radius = <T as Float>::sqrt(neg_curv);
-		let max_norm = ball_radius - self.boundary_tolerance;
-
 		result.copy_from(point);
 		if norm > max_norm {
-			// Project slightly inside the boundary for numerical stability
-			let safe_norm = max_norm * <T as Scalar>::from_f64(PROJECTION_SAFETY_MARGIN);
-			result.scale_mut(safe_norm / norm);
+			result.scale_mut(max_norm / norm);
 		}
 	}
 
@@ -171,180 +254,123 @@ where
 		_point: &Self::Point,
 		vector: &Self::TangentVector,
 		result: &mut Self::TangentVector,
-		_ws: &mut (),
+		_ws: &mut B::Vector,
 	) {
-		// Tangent space is ℝⁿ — identity projection
 		result.copy_from(vector);
 	}
 
+	/// g_x(u, v) = λ_x² ⟨u, v⟩.
 	#[inline]
 	fn inner_product(
 		&self,
 		point: &Self::Point,
 		u: &Self::TangentVector,
 		v: &Self::TangentVector,
-		_ws: &mut (),
+		_ws: &mut B::Vector,
 	) -> T {
-		// g_x(u,v) = λ(x)² ⟨u,v⟩_E
 		let lambda = self.conformal_factor(point);
-		let euclidean_inner = u.dot(v);
-		lambda * lambda * euclidean_inner
+		lambda * lambda * u.dot(v)
 	}
 
 	#[inline]
-	fn norm(&self, point: &Self::Point, vector: &Self::TangentVector, _ws: &mut ()) -> T {
-		// ‖v‖_x = λ(x) ‖v‖_E
-		let lambda = self.conformal_factor(point);
-		lambda * vector.norm()
+	fn norm(&self, point: &Self::Point, vector: &Self::TangentVector, _ws: &mut B::Vector) -> T {
+		self.conformal_factor(point) * vector.norm()
 	}
 
-	#[inline]
+	/// Exponential map Exp_x(v) = x ⊕ (tanh(√c λ_x‖v‖/2) v / (√c‖v‖)).
 	fn retract(
 		&self,
 		point: &Self::Point,
 		tangent: &Self::TangentVector,
 		result: &mut Self::Point,
-		_ws: &mut (),
+		ws: &mut B::Vector,
 	) {
-		// Using the exact exponential map for the retraction
-		let tangent_norm = tangent.norm();
-
-		if tangent_norm < <T as Scalar>::from_f64(1e-16) {
-			result.copy_from(point);
-			return;
-		}
-
-		let lambda = self.conformal_factor(point);
-		let sqrt_neg_curv = <T as Float>::sqrt(-self.curvature);
-		let scaled_norm = sqrt_neg_curv * tangent_norm * lambda / <T as Scalar>::from_f64(2.0);
-		let alpha = <T as Float>::tanh(scaled_norm);
-
-		// result = point + (alpha / tangent_norm) * tangent
-		result.copy_from(point);
-		result.axpy(alpha / tangent_norm, tangent, T::one());
-
-		// result /= (1 + alpha * dot(point, tangent/norm))
-		let denominator = T::one() + alpha * point.dot(tangent) / tangent_norm;
-		result.scale_mut(T::one() / denominator);
-
-		// Enforce boundary constraints (in-place projection)
-		let norm = result.norm();
-		let max_norm = sqrt_neg_curv - self.boundary_tolerance;
-		if norm > max_norm {
-			let safe_norm = max_norm * <T as Scalar>::from_f64(PROJECTION_SAFETY_MARGIN);
-			result.scale_mut(safe_norm / norm);
-		}
+		let sqrt_c = Float::sqrt(self.c);
+		let t =
+			sqrt_c * self.conformal_factor(point) * tangent.norm() / <T as Scalar>::from_f64(2.0);
+		// tanh(t) v/(√c‖v‖) = (λ_x/2) · (tanh(t)/t) · v
+		ws.copy_from(tangent);
+		ws.scale_mut(
+			self.conformal_factor(point) / <T as Scalar>::from_f64(2.0) * Self::tanh_over(t),
+		);
+		self.mobius_add(point, ws, result);
 	}
 
-	#[inline]
+	/// Logarithm Log_x(y) = (2/(√c λ_x)) artanh(√c‖w‖) w/‖w‖, w = (−x) ⊕ y,
+	/// the exact inverse of [`retract`](Self::retract).
 	fn inverse_retract(
 		&self,
 		point: &Self::Point,
 		other: &Self::Point,
 		result: &mut Self::TangentVector,
-		_ws: &mut (),
+		_ws: &mut B::Vector,
 	) {
-		// result = other - point
-		result.copy_from(other);
-		result.axpy(-T::one(), point, T::one());
-
-		let diff_norm = result.norm();
-		if diff_norm < <T as Scalar>::from_f64(1e-16) {
-			result.fill(T::zero());
-			return;
-		}
-
-		// log_x(y) = d(x,y) * (y-x) / ‖y-x‖_E * (2 / λ(x))
-		let dist = self.distance(point, other);
-		let lambda = self.conformal_factor(point);
-
-		let scale = dist * <T as Scalar>::from_f64(2.0) / (lambda * diff_norm);
-		result.scale_mut(scale);
+		self.mobius_sub_from(point, other, result);
+		let t = Float::sqrt(self.c) * result.norm();
+		// (2/(√c λ_x)) artanh(t) /‖w‖ = (2/λ_x) · artanh(t)/t
+		result.scale_mut(
+			<T as Scalar>::from_f64(2.0) / self.conformal_factor(point) * Self::artanh_over(t),
+		);
 	}
 
+	/// grad f(x) = ∇f(x) / λ_x².
 	#[inline]
 	fn euclidean_to_riemannian_gradient(
 		&self,
 		point: &Self::Point,
-		euclidean_grad: &Self::TangentVector,
+		egrad: &Self::TangentVector,
 		result: &mut Self::TangentVector,
-		_ws: &mut (),
+		_ws: &mut B::Vector,
 	) {
-		// grad_R = grad_E / λ(x)²
 		let lambda = self.conformal_factor(point);
-		let factor = T::one() / (lambda * lambda);
-
-		result.copy_from(euclidean_grad);
-		result.scale_mut(factor);
+		result.copy_from(egrad);
+		result.scale_mut((lambda * lambda).recip());
 	}
 
-	#[inline]
+	/// Hess f(x)[ξ] = ∇²f[ξ]/λ² + (c/λ)(⟨x,G⟩ξ − ⟨x,ξ⟩G − ⟨ξ,G⟩x).
+	fn euclidean_to_riemannian_hessian(
+		&self,
+		point: &Self::Point,
+		euclidean_grad: &Self::TangentVector,
+		euclidean_hvp: &Self::TangentVector,
+		tangent_vector: &Self::TangentVector,
+		result: &mut Self::TangentVector,
+		_ws: &mut B::Vector,
+	) {
+		let lambda = self.conformal_factor(point);
+		let k = self.c / lambda;
+		result.copy_from(euclidean_hvp);
+		result.scale_mut((lambda * lambda).recip());
+		result.axpy(k * point.dot(euclidean_grad), tangent_vector, T::one());
+		result.axpy(-k * point.dot(tangent_vector), euclidean_grad, T::one());
+		result.axpy(-k * tangent_vector.dot(euclidean_grad), point, T::one());
+	}
+
+	/// Exact parallel transport along the geodesic from x to y,
+	/// P_{x→y}(v) = (λ_x/λ_y) gyr[y, −x] v (Ganea et al., 2018).
 	fn vector_transport(
 		&self,
 		from: &Self::Point,
 		to: &Self::Point,
 		vector: &Self::TangentVector,
 		result: &mut Self::TangentVector,
-		_ws: &mut (),
+		ws: &mut B::Vector,
 	) {
-		let from_dot_to = from.dot(to);
-		let denominator = T::one() + from_dot_to;
-
-		// Fallback for near-antipodal or extremely close points
-		if <T as Float>::abs(denominator) < <T as Scalar>::from_f64(1e-16) {
-			let lambda_from = self.conformal_factor(from);
-			let lambda_to = self.conformal_factor(to);
-			result.copy_from(vector);
-			result.scale_mut(lambda_from / lambda_to);
-			return;
-		}
-
-		let to_norm_sq = to.norm_squared();
-		let from_dot_v = from.dot(vector);
-		let to_dot_v = to.dot(vector);
-		let scale_factor = <T as Scalar>::from_f64(2.0) / (T::one() - self.curvature * to_norm_sq);
-
-		// result = vector + scale_factor * (to_dot_v · to - (from_dot_v / denom) · (to + from))
-
-		// 1. result = to_dot_v * to
-		result.copy_from(to);
-		result.scale_mut(to_dot_v);
-
-		// 2. result -= (from_dot_v / denom) * to
-		result.axpy(-from_dot_v / denominator, to, T::one());
-
-		// 3. result -= (from_dot_v / denom) * from
-		result.axpy(-from_dot_v / denominator, from, T::one());
-
-		// 4. result = scale_factor * result + vector
-		result.scale_mut(scale_factor);
-		result.add_assign(vector);
+		ws.copy_from(from);
+		ws.scale_mut(-T::one());
+		self.gyration(to, ws, vector, result);
+		result.scale_mut(self.conformal_factor(from) / self.conformal_factor(to));
 	}
 
+	/// Exp_0(v) for v ~ N(0, I/4): points at hyperbolic distance of order
+	/// √n/2 from the origin, away from the boundary.
 	fn random_point<R: rand::Rng + ?Sized>(&self, rng: &mut R, result: &mut Self::Point) {
-		let normal = StandardNormal;
-
-		// Generate random direction
-		for i in 0..self.n {
-			*result.get_mut(i) = <T as Scalar>::from_f64(normal.sample(rng));
-		}
-
-		let norm = result.norm();
-		if norm > <T as Scalar>::from_f64(1e-16) {
-			result.scale_mut(T::one() / norm);
-
-			// Random radius (uniform distribution in ball requires r^(1/n))
-			let u: f64 = rand::random();
-			let radius = u.powf(1.0 / self.n as f64);
-			let neg_curv = -self.curvature;
-			let ball_radius = <T as Float>::sqrt(neg_curv).to_f64();
-			let max_radius = ball_radius - self.boundary_tolerance.to_f64();
-			let scaled_radius = radius * max_radius;
-
-			result.scale_mut(<T as Scalar>::from_f64(scaled_radius));
-		} else {
-			result.fill(T::zero());
-		}
+		let mut v = B::Vector::zeros(self.n);
+		utils::fill_normal_vector(&mut v, rng);
+		v.scale_mut(<T as Scalar>::from_f64(0.25));
+		let origin = B::Vector::zeros(self.n);
+		let mut ws = self.create_workspace(&origin);
+		self.retract(&origin, &v, result, &mut ws);
 	}
 
 	fn random_tangent<R: rand::Rng + ?Sized>(
@@ -353,50 +379,19 @@ where
 		rng: &mut R,
 		result: &mut Self::TangentVector,
 	) {
-		// Tangent space is ℝⁿ. Generate random vector and normalize in the Riemannian metric.
-		let normal = StandardNormal;
-		for i in 0..self.n {
-			*result.get_mut(i) = <T as Scalar>::from_f64(normal.sample(rng));
-		}
-
-		let r_norm = self.norm(point, result, &mut ());
-		if r_norm > T::zero() {
-			result.scale_mut(T::one() / r_norm);
-		}
+		utils::fill_normal_vector(result, rng);
+		let norm = self.conformal_factor(point) * result.norm();
+		result.scale_mut(norm.recip());
 	}
 
-	#[inline]
+	/// d(x, y) = (2/√c) artanh(√c ‖(−x) ⊕ y‖), accurate for close points
+	/// unlike the arcosh formula.
 	fn distance(&self, x: &Self::Point, y: &Self::Point) -> T {
-		// Allocate `diff` to safely compute ‖x-y‖² without catastrophic cancellation
-		let mut diff = y.clone();
-		diff.axpy(-T::one(), x, T::one());
-		let diff_norm_sq = diff.norm_squared();
-
-		let x_norm_sq = x.norm_squared();
-		let y_norm_sq = y.norm_squared();
-
-		let neg_curv = -self.curvature;
-		let denominator = (T::one() - x_norm_sq / neg_curv) * (T::one() - y_norm_sq / neg_curv);
-
-		let argument = T::one() + <T as Scalar>::from_f64(2.0) * diff_norm_sq / denominator;
-		let clamped = <T as Float>::max(argument, T::one());
-
-		<T as Float>::acosh(clamped) / <T as Float>::sqrt(neg_curv)
+		let mut w = B::Vector::zeros(self.n);
+		self.mobius_sub_from(x, y, &mut w);
+		let sqrt_c = Float::sqrt(self.c);
+		<T as Scalar>::from_f64(2.0) / sqrt_c * Float::atanh(sqrt_c * w.norm())
 	}
-
-	#[inline]
-	fn has_exact_exp_log(&self) -> bool {
-		true
-	}
-
-	#[inline]
-	fn is_flat(&self) -> bool {
-		false
-	}
-
-	// ════════════════════════════════════════════════════════════════════════
-	// Vector ops
-	// ════════════════════════════════════════════════════════════════════════
 
 	#[inline]
 	fn scale_tangent(&self, scalar: T, v: &mut Self::TangentVector) {
@@ -413,13 +408,86 @@ where
 		y.axpy(alpha, x, T::one());
 	}
 
-	#[inline]
 	fn allocate_point(&self) -> Self::Point {
 		B::Vector::zeros(self.n)
 	}
 
-	#[inline]
 	fn allocate_tangent(&self) -> Self::TangentVector {
 		B::Vector::zeros(self.n)
+	}
+}
+
+#[cfg(all(test, feature = "faer-backend"))]
+mod tests {
+	use super::*;
+	use crate::linalg::FaerBackend;
+	use rand::SeedableRng;
+
+	type H = Hyperbolic<f64, FaerBackend>;
+
+	fn sample(h: &H, seed: u64) -> (faer::Col<f64>, faer::Col<f64>, faer::Col<f64>) {
+		let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+		let (mut x, mut y, mut v) = (h.allocate_point(), h.allocate_point(), h.allocate_tangent());
+		h.random_point(&mut rng, &mut x);
+		h.random_point(&mut rng, &mut y);
+		h.random_tangent(&x, &mut rng, &mut v);
+		(x, y, v)
+	}
+
+	/// The parallel transport is an isometry and maps the direction of the
+	/// geodesic from x to y onto its direction at y: P(Log_x y) = −Log_y x.
+	#[test]
+	fn parallel_transport_is_isometric_and_follows_the_geodesic() {
+		for c in [1.0, 0.3, 2.5] {
+			let h = H::with_curvature(4, -c);
+			let (x, y, v) = sample(&h, 7);
+			let mut ws = h.create_workspace(&x);
+			let mut pv = h.allocate_tangent();
+			h.vector_transport(&x, &y, &v, &mut pv, &mut ws);
+			assert!((h.norm(&y, &pv, &mut ws) - h.norm(&x, &v, &mut ws)).abs() < 1e-12);
+
+			let (mut log_xy, mut log_yx, mut moved) = (
+				h.allocate_tangent(),
+				h.allocate_tangent(),
+				h.allocate_tangent(),
+			);
+			h.inverse_retract(&x, &y, &mut log_xy, &mut ws);
+			h.inverse_retract(&y, &x, &mut log_yx, &mut ws);
+			h.vector_transport(&x, &y, &log_xy, &mut moved, &mut ws);
+			moved.add_assign(&log_yx);
+			assert!(
+				moved.norm() < 1e-10 * log_yx.norm(),
+				"c = {c}: P(Log_x y) ≠ −Log_y x"
+			);
+		}
+	}
+
+	/// ‖Log_x y‖_x is the geodesic distance.
+	#[test]
+	fn logarithm_has_the_distance_as_norm() {
+		for c in [1.0, 0.3] {
+			let h = H::with_curvature(3, -c);
+			let (x, y, _) = sample(&h, 3);
+			let mut ws = h.create_workspace(&x);
+			let mut log = h.allocate_tangent();
+			h.inverse_retract(&x, &y, &mut log, &mut ws);
+			assert!((h.norm(&x, &log, &mut ws) - h.distance(&x, &y)).abs() < 1e-12);
+		}
+	}
+
+	#[test]
+	fn distance_gradient_matches_finite_differences() {
+		let h = H::with_curvature(3, -0.7);
+		let (x, y, v) = sample(&h, 11);
+		let mut grad = h.allocate_tangent();
+		h.distance_euclidean_gradient(&x, &y, &mut grad);
+		let step = 1e-6;
+		let shifted = |s: f64| {
+			let mut z = x.clone();
+			z.axpy(s, &v, 1.0);
+			h.distance(&z, &y)
+		};
+		let fd = (shifted(step) - shifted(-step)) / (2.0 * step);
+		assert!((fd - grad.dot(&v)).abs() < 1e-8);
 	}
 }
