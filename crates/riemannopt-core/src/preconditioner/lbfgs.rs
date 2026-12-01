@@ -54,7 +54,7 @@ impl<T: Scalar> LbfgsPreconditioner<T> {
 
 	/// Uses H₀ = γI instead of the Shanno–Phua scaling.
 	#[must_use]
-	pub fn with_initial_scale(mut self, gamma: T) -> Self {
+	pub const fn with_initial_scale(mut self, gamma: T) -> Self {
 		self.initial_scale = Some(gamma);
 		self
 	}
@@ -80,12 +80,12 @@ pub struct LbfgsWorkspace<TV, T> {
 
 impl<TV, T: Copy> LbfgsWorkspace<TV, T> {
 	/// Physical index of the i-th oldest pair.
-	fn index(&self, i: usize) -> usize {
+	const fn index(&self, i: usize) -> usize {
 		(self.start + i) % self.s.len()
 	}
 
 	/// Slot that receives the next pair, overwriting the oldest when full.
-	fn next_slot(&mut self) -> usize {
+	const fn next_slot(&mut self) -> usize {
 		if self.len < self.s.len() {
 			self.len += 1;
 			self.index(self.len - 1)

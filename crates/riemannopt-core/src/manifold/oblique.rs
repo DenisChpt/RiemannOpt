@@ -91,7 +91,7 @@ where
 	#[inline]
 	fn create_workspace(&self, _proto_point: &Self::Point) -> Self::Workspace {}
 
-	fn name(&self) -> &str {
+	fn name(&self) -> &'static str {
 		"Oblique"
 	}
 

@@ -67,7 +67,7 @@ pub fn solve(
 		}
 		None => &mut identity,
 	};
-	let stop = stopping.map(|s| s.inner.clone()).unwrap_or_default();
+	let stop = stopping.map_or_default(|s| s.inner.clone());
 	let solver = &mut solver.inner;
 
 	// Runs every problem of the enum `$problems` on the manifold `$m`.
@@ -112,7 +112,7 @@ pub fn solve(
 		(DynManifold::Hyperbolic(m), DynProblem::Vec(prob)) => vector!(m, prob),
 		(DynManifold::Stiefel(m), DynProblem::Mat(prob)) => matrix!(m, prob),
 		(DynManifold::Grassmann(m), DynProblem::Mat(prob)) => matrix!(m, prob),
-		(DynManifold::SPD(m), DynProblem::Mat(prob)) => matrix!(m, prob),
+		(DynManifold::Spd(m), DynProblem::Mat(prob)) => matrix!(m, prob),
 		(DynManifold::Oblique(m), DynProblem::Mat(prob)) => matrix!(m, prob),
 		_ => unreachable!("the domain of a problem only contains points of its kind"),
 	};

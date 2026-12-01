@@ -1,13 +1,11 @@
 //! Identity preconditioner (P = I).
 //!
-//! This is the **zero-cost default**. When monomorphised as the default type
-//! parameter `Pre = IdentityPreconditioner`, every method either:
-//! - inlines to a single `memcpy` ([`apply`] → `copy_tangent`), or
-//! - is a no-op eliminated by the compiler ([`update`], [`reset`]).
-//!
-//! Solvers that check [`is_identity`](super::Preconditioner::is_identity)
-//! can skip the `apply` call and the `z` buffer allocation entirely,
-//! producing *exactly* the same code as the un-preconditioned algorithm.
+//! Every method is trivial once monomorphised:
+//! [`apply`](super::Preconditioner::apply) copies its input, and
+//! [`update`](super::Preconditioner::update) and
+//! [`reset`](super::Preconditioner::reset) do nothing. Solvers test
+//! [`is_identity`](super::Preconditioner::is_identity) to skip the
+//! application altogether and run the unpreconditioned algorithm.
 
 use std::fmt::Debug;
 
@@ -22,8 +20,9 @@ use super::Preconditioner;
 pub struct IdentityPreconditioner;
 
 impl IdentityPreconditioner {
+	/// The identity preconditioner.
 	#[inline]
-	pub fn new() -> Self {
+	pub const fn new() -> Self {
 		Self
 	}
 }

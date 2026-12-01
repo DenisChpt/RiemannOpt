@@ -50,10 +50,23 @@ use crate::{
 pub enum StepSizeSchedule<T: Scalar> {
 	/// Constant step size α_k = α
 	Constant(T),
-	/// Exponential decay α_k = α_0 * decay^k
-	ExponentialDecay { initial: T, decay_rate: T },
-	/// Polynomial decay (often 1/sqrt(k) or 1/k in stochastic settings)
-	PolynomialDecay { initial: T, decay_rate: T, power: T },
+	/// Exponential decay α_k = α₀ r^k.
+	ExponentialDecay {
+		/// The initial step α₀.
+		initial: T,
+		/// The ratio r ∈ (0, 1).
+		decay_rate: T,
+	},
+	/// Polynomial decay α_k = α₀ / (1 + r k)^p; p = 1 gives the 1/k of
+	/// stochastic approximation, p = ½ the 1/√k of online learning.
+	PolynomialDecay {
+		/// The initial step α₀.
+		initial: T,
+		/// The rate r > 0.
+		decay_rate: T,
+		/// The power p > 0.
+		power: T,
+	},
 }
 
 impl<T: Scalar> StepSizeSchedule<T> {
@@ -77,7 +90,7 @@ impl<T: Scalar> StepSizeSchedule<T> {
 }
 
 /// Momentum method for Riemannian SGD.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MomentumMethod<T: Scalar> {
 	/// No momentum - pure gradient descent.
 	None,
@@ -115,26 +128,35 @@ impl<T: Scalar> Default for SGDConfig<T> {
 }
 
 impl<T: Scalar> SGDConfig<T> {
+	/// The default configuration: constant step 0.01, no momentum.
 	pub fn new() -> Self {
 		Self::default()
 	}
 
-	pub fn with_step_size(mut self, schedule: StepSizeSchedule<T>) -> Self {
+	/// Sets the step size schedule.
+	#[must_use]
+	pub const fn with_step_size(mut self, schedule: StepSizeSchedule<T>) -> Self {
 		self.step_size = schedule;
 		self
 	}
 
-	pub fn with_constant_step_size(mut self, step_size: T) -> Self {
+	/// Uses the constant step `step_size`.
+	#[must_use]
+	pub const fn with_constant_step_size(mut self, step_size: T) -> Self {
 		self.step_size = StepSizeSchedule::Constant(step_size);
 		self
 	}
 
-	pub fn with_momentum(mut self, momentum: MomentumMethod<T>) -> Self {
+	/// Sets the momentum method.
+	#[must_use]
+	pub const fn with_momentum(mut self, momentum: MomentumMethod<T>) -> Self {
 		self.momentum = momentum;
 		self
 	}
 
-	pub fn with_gradient_clip(mut self, threshold: T) -> Self {
+	/// Rescales the search direction to norm `threshold` when longer.
+	#[must_use]
+	pub const fn with_gradient_clip(mut self, threshold: T) -> Self {
 		self.gradient_clip = Some(threshold);
 		self
 	}
@@ -151,10 +173,12 @@ pub struct SGD<T: Scalar> {
 }
 
 impl<T: Scalar> SGD<T> {
-	pub fn new(config: SGDConfig<T>) -> Self {
+	/// Creates the solver.
+	pub const fn new(config: SGDConfig<T>) -> Self {
 		Self { config }
 	}
 
+	/// Creates the solver with [`SGDConfig::default`].
 	pub fn with_default_config() -> Self {
 		Self::new(SGDConfig::default())
 	}
@@ -172,6 +196,10 @@ impl<T: Scalar> Solver<T> for SGD<T> {
 	/// Iterates x_{k+1} = R_{x_k}(−α_k d_k) with d_k = P⁻¹g_k, or with the
 	/// momentum combinations of [`MomentumMethod`]; the momentum is moved
 	/// between tangent spaces by the vector transport.
+	#[expect(
+		clippy::too_many_lines,
+		reason = "the iteration follows the reference algorithm step by step"
+	)]
 	fn solve<M, P, Pre>(
 		&mut self,
 		problem: &P,

@@ -10,30 +10,24 @@ use crate::{
 
 /// Draws one sample of the standard normal distribution N(0, 1).
 #[inline]
-pub(crate) fn standard_normal<T: Scalar, R: Rng + ?Sized>(rng: &mut R) -> T {
+pub fn standard_normal<T: Scalar, R: Rng + ?Sized>(rng: &mut R) -> T {
 	let x: f64 = StandardNormal.sample(rng);
 	<T as Scalar>::from_f64(x)
 }
 
 /// Overwrites every entry of `v` with an independent N(0, 1) sample.
-pub(crate) fn fill_normal_vector<T: Scalar, V: VectorOps<T>, R: Rng + ?Sized>(
-	v: &mut V,
-	rng: &mut R,
-) {
+pub fn fill_normal_vector<T: Scalar, V: VectorOps<T>, R: Rng + ?Sized>(v: &mut V, rng: &mut R) {
 	v.map_mut(|_| standard_normal(rng));
 }
 
 /// Overwrites every entry of `m` with an independent N(0, 1) sample.
-pub(crate) fn fill_normal_matrix<T: Scalar, M: MatrixOps<T>, R: Rng + ?Sized>(
-	m: &mut M,
-	rng: &mut R,
-) {
+pub fn fill_normal_matrix<T: Scalar, M: MatrixOps<T>, R: Rng + ?Sized>(m: &mut M, rng: &mut R) {
 	m.map_mut(|_| standard_normal(rng));
 }
 
 /// Replaces the leading `size`×`size` block of `mat` by its symmetric part
 /// (A + Aᵀ)/2.
-pub(crate) fn symmetrize_in_place<T: Scalar, M: MatrixOps<T>>(mat: &mut M, size: usize) {
+pub fn symmetrize_in_place<T: Scalar, M: MatrixOps<T>>(mat: &mut M, size: usize) {
 	let half = <T as Scalar>::from_f64(0.5);
 	for j in 0..size {
 		for i in j + 1..size {
@@ -44,13 +38,13 @@ pub(crate) fn symmetrize_in_place<T: Scalar, M: MatrixOps<T>>(mat: &mut M, size:
 	}
 }
 
-/// Solves A[..k, ..k] · z = rhs[..k] in place by Gaussian elimination with
+/// Solves A[..k, ..k] · z = rhs\[..k\] in place by Gaussian elimination with
 /// partial pivoting, for the leading k×k block of `a`; the solution
 /// overwrites `rhs[..k]`. `lu` must have at least k rows and columns and
 /// is used as scratch.
 ///
 /// Returns `false` if the block is singular to working precision.
-pub(crate) fn solve_leading_block<T: Scalar, M: MatrixOps<T>, V: VectorOps<T>>(
+pub fn solve_leading_block<T: Scalar, M: MatrixOps<T>, V: VectorOps<T>>(
 	a: &M,
 	k: usize,
 	lu: &mut M,
@@ -112,7 +106,7 @@ pub(crate) fn solve_leading_block<T: Scalar, M: MatrixOps<T>, V: VectorOps<T>>(
 /// Gauss–Jordan elimination with partial pivoting, using `lu` as scratch.
 ///
 /// Returns `false` if the block is singular to working precision.
-pub(crate) fn invert_leading_block<T: Scalar, M: MatrixOps<T>>(
+pub fn invert_leading_block<T: Scalar, M: MatrixOps<T>>(
 	a: &M,
 	k: usize,
 	lu: &mut M,

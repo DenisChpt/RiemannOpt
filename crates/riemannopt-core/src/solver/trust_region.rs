@@ -95,42 +95,42 @@ impl<T: Scalar> TrustRegionConfig<T> {
 
 	/// Sets Δ₀.
 	#[must_use]
-	pub fn with_initial_radius(mut self, radius: T) -> Self {
+	pub const fn with_initial_radius(mut self, radius: T) -> Self {
 		self.initial_radius = Some(radius);
 		self
 	}
 
 	/// Sets Δ̄.
 	#[must_use]
-	pub fn with_max_radius(mut self, radius: T) -> Self {
+	pub const fn with_max_radius(mut self, radius: T) -> Self {
 		self.max_radius = Some(radius);
 		self
 	}
 
 	/// Sets the minimum radius.
 	#[must_use]
-	pub fn with_min_radius(mut self, radius: T) -> Self {
+	pub const fn with_min_radius(mut self, radius: T) -> Self {
 		self.min_radius = radius;
 		self
 	}
 
 	/// Sets the acceptance threshold ρ′.
 	#[must_use]
-	pub fn with_acceptance_ratio(mut self, ratio: T) -> Self {
+	pub const fn with_acceptance_ratio(mut self, ratio: T) -> Self {
 		self.acceptance_ratio = ratio;
 		self
 	}
 
 	/// Caps the inner iterations.
 	#[must_use]
-	pub fn with_max_cg_iterations(mut self, max_iter: usize) -> Self {
+	pub const fn with_max_cg_iterations(mut self, max_iter: usize) -> Self {
 		self.max_cg_iterations = Some(max_iter);
 		self
 	}
 
 	/// Caps the cached inner states.
 	#[must_use]
-	pub fn with_max_tcg_snapshots(mut self, max_snap: usize) -> Self {
+	pub const fn with_max_tcg_snapshots(mut self, max_snap: usize) -> Self {
 		self.max_tcg_snapshots = Some(max_snap);
 		self
 	}
@@ -140,9 +140,9 @@ impl<T: Scalar> TrustRegionConfig<T> {
 struct TcgState<TV, T> {
 	/// Iterate η.
 	eta: TV,
-	/// Hess f(x)[η].
+	/// Hess f(x)\[η\].
 	h_eta: TV,
-	/// Residual r = grad f + Hess f[η].
+	/// Residual r = grad f + Hess f\[η\].
 	r: TV,
 	/// Search direction δ.
 	delta: TV,
@@ -178,7 +178,7 @@ pub struct TrustRegion<T: Scalar> {
 
 impl<T: Scalar> TrustRegion<T> {
 	/// Creates the solver.
-	pub fn new(config: TrustRegionConfig<T>) -> Self {
+	pub const fn new(config: TrustRegionConfig<T>) -> Self {
 		Self { config }
 	}
 
@@ -200,9 +200,12 @@ struct TcgBuffers<TV> {
 
 impl<T: Scalar> TrustRegion<T> {
 	/// Truncated CG on the trust-region subproblem, in the P-norm, resuming
-	/// from `cache.states[resume]` when given. Leaves η and Hess f[η] in
+	/// from `cache.states[resume]` when given. Leaves η and Hess f\[η\] in
 	/// `buf.eta` and `buf.h_eta`.
-	#[allow(clippy::too_many_arguments)]
+	#[expect(
+		clippy::too_many_arguments,
+		reason = "buffers are passed in, so that the hot path does not allocate"
+	)]
 	fn truncated_cg<M, P, Pre>(
 		&self,
 		problem: &P,
@@ -216,7 +219,7 @@ impl<T: Scalar> TrustRegion<T> {
 		cache: &mut TcgCache<M::TangentVector, T>,
 		resume: Option<usize>,
 		use_pre: bool,
-		preconditioner: &mut Pre,
+		preconditioner: &Pre,
 		pre_ws: &mut Pre::Workspace,
 		prob_ws: &mut P::Workspace,
 		man_ws: &mut M::Workspace,
@@ -332,10 +335,14 @@ impl<T: Scalar> TrustRegion<T> {
 }
 
 impl<T: Scalar> Solver<T> for TrustRegion<T> {
-	fn name(&self) -> &str {
+	fn name(&self) -> &'static str {
 		"Riemannian Trust Region"
 	}
 
+	#[expect(
+		clippy::too_many_lines,
+		reason = "the iteration follows the reference algorithm step by step"
+	)]
 	fn solve<M, P, Pre>(
 		&mut self,
 		problem: &P,
@@ -454,7 +461,7 @@ impl<T: Scalar> Solver<T> for TrustRegion<T> {
 			let accepted = predicted >= T::zero() && rho > config.acceptance_ratio;
 
 			if rho < config.decrease_threshold || predicted < T::zero() {
-				radius = radius * config.decrease_factor;
+				radius *= config.decrease_factor;
 			} else if rho > config.increase_threshold && exit == TcgExit::Boundary {
 				radius = (radius * config.increase_factor).min(max_radius);
 			}

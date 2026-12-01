@@ -43,6 +43,7 @@ impl<T: Scalar, B: LinAlgBackend<T>> RayleighQuotient<T, B> {
 	}
 }
 
+/// Workspace of [`RayleighQuotient`] and [`MaxCutSphere`].
 pub struct RayleighWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	ax: B::Vector,
 	axi: B::Vector,
@@ -164,13 +165,13 @@ impl<T: Scalar, B: LinAlgBackend<T>> MaxCutSphere<T, B> {
 
 	/// Creates the problem from a symmetric weighted adjacency matrix W,
 	/// using the Laplacian L = Diag(W·1) − W.
-	pub fn from_adjacency(w: B::Matrix) -> Self {
+	pub fn from_adjacency(w: &B::Matrix) -> Self {
 		let n = w.nrows();
 		debug_assert_eq!(n, w.ncols(), "Adjacency matrix must be square");
 		let ones = B::Vector::from_fn(n, |_| T::one());
 		let degree = w.mat_vec(&ones);
 		let mut laplacian = B::Matrix::from_diagonal(&degree);
-		laplacian.sub_assign(&w);
+		laplacian.sub_assign(w);
 		Self::from_laplacian(laplacian)
 	}
 }
@@ -275,7 +276,7 @@ pub struct SphericalKMeansWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 /// For unit data points xᵢ, maximising the cosine similarity Σᵢ ⟨xᵢ, c⟩
 /// over unit c gives f(c) = −⟨s, c⟩ with s = Σᵢ xᵢ, minimised by
 /// c* = s/‖s‖ with f* = −‖s‖. Although linear in ℝⁿ, f has a non-zero
-/// Riemannian Hessian: Hess f(c)[ξ] = ⟨s, c⟩ ξ.
+/// Riemannian Hessian: Hess f(c)\[ξ\] = ⟨s, c⟩ ξ.
 #[derive(Debug, Clone)]
 pub struct SphericalKMeans<T: Scalar, B: LinAlgBackend<T>> {
 	data_sum: B::Vector,
@@ -296,7 +297,7 @@ impl<T: Scalar, B: LinAlgBackend<T>> SphericalKMeans<T, B> {
 	}
 
 	/// Creates the problem from the sum s of the cluster's points.
-	pub fn from_data_sum(data_sum: B::Vector) -> Self {
+	pub const fn from_data_sum(data_sum: B::Vector) -> Self {
 		Self {
 			data_sum,
 			_phantom: PhantomData,

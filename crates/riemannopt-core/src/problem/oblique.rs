@@ -52,6 +52,7 @@ impl<T: Scalar, B: LinAlgBackend<T>> DictionaryLearning<T, B> {
 	}
 }
 
+/// Workspace of [`DictionaryLearning`].
 pub struct DictLearnWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	egrad: B::Matrix,
 	ehvp: B::Matrix,
@@ -162,13 +163,16 @@ where
 /// for whitened data X = [x_1 … x_m] and a contrast G.
 #[derive(Debug, Clone)]
 pub struct ObliqueICA<T: Scalar, B: LinAlgBackend<T>> {
-	pub data: B::Matrix,
+	data: B::Matrix,
+	/// The contrast G.
 	pub contrast: super::stiefel::ICAContrast,
 	inv_m: T,
 	_phantom: PhantomData<B>,
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> ObliqueICA<T, B> {
+	/// Creates the problem for whitened samples, the columns of `data`
+	/// (n×m).
 	pub fn new(data: B::Matrix, contrast: super::stiefel::ICAContrast) -> Self {
 		let m = data.ncols();
 		Self {
@@ -178,8 +182,14 @@ impl<T: Scalar, B: LinAlgBackend<T>> ObliqueICA<T, B> {
 			_phantom: PhantomData,
 		}
 	}
+
+	/// The whitened samples X (n×m), one per column.
+	pub const fn data(&self) -> &B::Matrix {
+		&self.data
+	}
 }
 
+/// Workspace of [`ObliqueICA`].
 pub struct ObliqueICAWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	wtx: B::Matrix,
 	egrad: B::Matrix,
@@ -299,8 +309,8 @@ where
 /// usual formulation on the sphere).
 #[derive(Debug, Clone)]
 pub struct PhaseRetrieval<T: Scalar, B: LinAlgBackend<T>> {
-	pub measurements: B::Matrix,
-	pub intensities: B::Vector,
+	measurements: B::Matrix,
+	intensities: B::Vector,
 	inv_m: T,
 	_phantom: PhantomData<B>,
 }
@@ -318,8 +328,19 @@ impl<T: Scalar, B: LinAlgBackend<T>> PhaseRetrieval<T, B> {
 			_phantom: PhantomData,
 		}
 	}
+
+	/// The measurement vectors aᵢ, rows of an m×n matrix.
+	pub const fn measurements(&self) -> &B::Matrix {
+		&self.measurements
+	}
+
+	/// The intensities bᵢ (length m).
+	pub const fn intensities(&self) -> &B::Vector {
+		&self.intensities
+	}
 }
 
+/// Workspace of [`PhaseRetrieval`].
 pub struct PhaseRetrievalWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	ax: B::Matrix,
 	egrad: B::Matrix,

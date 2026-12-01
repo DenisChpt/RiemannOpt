@@ -17,10 +17,10 @@
 //! | Object | Formula |
 //! |---|---|
 //! | Riemannian gradient | ∇f / λ_x² |
-//! | Hessian | ∇²f[ξ]/λ_x² + (c/λ_x)(⟨x,∇f⟩ξ − ⟨x,ξ⟩∇f − ⟨ξ,∇f⟩x) |
+//! | Hessian | ∇²f\[ξ\]/λ_x² + (c/λ_x)(⟨x,∇f⟩ξ − ⟨x,ξ⟩∇f − ⟨ξ,∇f⟩x) |
 //! | Retraction = exponential map | x ⊕ (tanh(√c λ_x ‖v‖/2) v / (√c‖v‖)) |
 //! | Inverse retraction = logarithm | (2/(√c λ_x)) artanh(√c‖w‖) w/‖w‖, w = (−x) ⊕ y |
-//! | Vector transport = parallel transport | (λ_x/λ_y) gyr[y, −x] v |
+//! | Vector transport = parallel transport | (λ_x/λ_y) gyr\[y, −x\] v |
 //! | Distance | (2/√c) artanh(√c ‖(−x) ⊕ y‖) |
 //!
 //! References: Ganea, Bécigneul & Hofmann, "Hyperbolic neural networks",
@@ -130,7 +130,7 @@ where
 
 	/// `result ← gyr[u, v] w`, the gyration (a rotation, linear in w), in
 	/// the closed form of geoopt's `_gyration`:
-	/// gyr[u, v]w = w + 2(a u + b v)/d with
+	/// gyr\[u, v\]w = w + 2(a u + b v)/d with
 	/// a = −c²⟨u,w⟩‖v‖² + c⟨v,w⟩ + 2c²⟨u,v⟩⟨v,w⟩, b = −c²⟨v,w⟩‖u‖² − c⟨u,w⟩,
 	/// d = 1 + 2c⟨u,v⟩ + c²‖u‖²‖v‖².
 	fn gyration(&self, u: &B::Vector, v: &B::Vector, w: &B::Vector, result: &mut B::Vector) {
@@ -215,7 +215,7 @@ where
 		B::Vector::zeros(self.n)
 	}
 
-	fn name(&self) -> &str {
+	fn name(&self) -> &'static str {
 		"Hyperbolic"
 	}
 
@@ -327,7 +327,7 @@ where
 		result.scale_mut((lambda * lambda).recip());
 	}
 
-	/// Hess f(x)[ξ] = ∇²f[ξ]/λ² + (c/λ)(⟨x,G⟩ξ − ⟨x,ξ⟩G − ⟨ξ,G⟩x).
+	/// Hess f(x)\[ξ\] = ∇²f\[ξ\]/λ² + (c/λ)(⟨x,G⟩ξ − ⟨x,ξ⟩G − ⟨ξ,G⟩x).
 	fn euclidean_to_riemannian_hessian(
 		&self,
 		point: &Self::Point,
@@ -347,7 +347,7 @@ where
 	}
 
 	/// Exact parallel transport along the geodesic from x to y,
-	/// P_{x→y}(v) = (λ_x/λ_y) gyr[y, −x] v (Ganea et al., 2018).
+	/// P_{x→y}(v) = (λ_x/λ_y) gyr\[y, −x\] v (Ganea et al., 2018).
 	fn vector_transport(
 		&self,
 		from: &Self::Point,

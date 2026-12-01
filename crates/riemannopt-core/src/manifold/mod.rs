@@ -39,7 +39,7 @@ use std::fmt::Debug;
 /// scratch space from [`Manifold::Workspace`], so that none allocates.
 /// Dimensions are checked with debug assertions only.
 pub trait Manifold<T: Scalar>: Debug + Send + Sync {
-	/// The type of data for a point (e.g., linalg::Vec<T> or linalg::Mat<T>).
+	/// The type of data for a point (e.g., `linalg::Vec<T>` or `linalg::Mat<T>`).
 	type Point: Clone + Debug + Send + Sync;
 	/// The type of data for a tangent vector.
 	type TangentVector: Clone + Debug + Send + Sync;
@@ -258,8 +258,8 @@ pub trait Manifold<T: Scalar>: Debug + Send + Sync {
 	/// Converts a Euclidean Hessian-vector product to the Riemannian one.
 	///
 	/// Given the Euclidean gradient ∇f, the Euclidean Hessian-vector
-	/// product ∇²f[ξ] and the tangent vector ξ ∈ T_p ℳ, computes
-	/// Hess f(p)[ξ]. On a Riemannian submanifold of a Euclidean space,
+	/// product ∇²f\[ξ\] and the tangent vector ξ ∈ T_p ℳ, computes
+	/// Hess f(p)\[ξ\]. On a Riemannian submanifold of a Euclidean space,
 	///
 	/// ```text
 	/// Hess f(p)[ξ] = P_p(∇²f(p)[ξ]) + W_p(ξ, P_p^⊥ ∇f(p)),
@@ -267,7 +267,7 @@ pub trait Manifold<T: Scalar>: Debug + Send + Sync {
 	///
 	/// where the Weingarten map W_p carries the curvature and only sees the
 	/// normal component of the gradient (Absil, Mahony & Trumpf, *An
-	/// extrinsic look at the Riemannian Hessian*, 2013). Projecting ∇²f[ξ]
+	/// extrinsic look at the Riemannian Hessian*, 2013). Projecting ∇²f\[ξ\]
 	/// alone is therefore wrong on curved manifolds, and there is no default.
 	fn euclidean_to_riemannian_hessian(
 		&self,

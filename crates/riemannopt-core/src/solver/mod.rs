@@ -140,7 +140,7 @@ where
 	T: Scalar,
 {
 	/// Creates a result; `converged` follows from the termination reason.
-	pub fn new(
+	pub const fn new(
 		point: P,
 		value: T,
 		iterations: usize,
@@ -162,21 +162,21 @@ where
 
 	/// Sets the final gradient norm.
 	#[must_use]
-	pub fn with_gradient_norm(mut self, norm: T) -> Self {
+	pub const fn with_gradient_norm(mut self, norm: T) -> Self {
 		self.gradient_norm = Some(norm);
 		self
 	}
 
 	/// Sets the number of cost evaluations.
 	#[must_use]
-	pub fn with_function_evaluations(mut self, count: usize) -> Self {
+	pub const fn with_function_evaluations(mut self, count: usize) -> Self {
 		self.function_evaluations = count;
 		self
 	}
 
 	/// Sets the number of gradient evaluations.
 	#[must_use]
-	pub fn with_gradient_evaluations(mut self, count: usize) -> Self {
+	pub const fn with_gradient_evaluations(mut self, count: usize) -> Self {
 		self.gradient_evaluations = count;
 		self
 	}
@@ -293,49 +293,49 @@ where
 
 	/// Sets the iteration budget.
 	#[must_use]
-	pub fn with_max_iterations(mut self, max_iter: usize) -> Self {
+	pub const fn with_max_iterations(mut self, max_iter: usize) -> Self {
 		self.max_iterations = Some(max_iter);
 		self
 	}
 
 	/// Sets the time budget.
 	#[must_use]
-	pub fn with_max_time(mut self, max_time: Duration) -> Self {
+	pub const fn with_max_time(mut self, max_time: Duration) -> Self {
 		self.max_time = Some(max_time);
 		self
 	}
 
 	/// Sets the cost-evaluation budget.
 	#[must_use]
-	pub fn with_max_function_evaluations(mut self, max_evaluations: usize) -> Self {
+	pub const fn with_max_function_evaluations(mut self, max_evaluations: usize) -> Self {
 		self.max_function_evaluations = Some(max_evaluations);
 		self
 	}
 
 	/// Sets the gradient-norm tolerance.
 	#[must_use]
-	pub fn with_gradient_tolerance(mut self, tol: T) -> Self {
+	pub const fn with_gradient_tolerance(mut self, tol: T) -> Self {
 		self.gradient_tolerance = Some(tol);
 		self
 	}
 
 	/// Sets the tolerance on the decrease of f between iterations.
 	#[must_use]
-	pub fn with_function_tolerance(mut self, tol: T) -> Self {
+	pub const fn with_function_tolerance(mut self, tol: T) -> Self {
 		self.function_tolerance = Some(tol);
 		self
 	}
 
 	/// Sets the tolerance on the norm of the accepted step.
 	#[must_use]
-	pub fn with_step_tolerance(mut self, tol: T) -> Self {
+	pub const fn with_step_tolerance(mut self, tol: T) -> Self {
 		self.step_tolerance = Some(tol);
 		self
 	}
 
 	/// Sets the target value of f.
 	#[must_use]
-	pub fn with_target_value(mut self, target: T) -> Self {
+	pub const fn with_target_value(mut self, target: T) -> Self {
 		self.target_value = Some(target);
 		self
 	}
@@ -359,15 +359,15 @@ where
 		{
 			return Some(TerminationReason::TargetReached);
 		}
-		if let (Some(tol), Some(previous)) = (self.function_tolerance, status.previous_cost) {
-			if Float::abs(previous - status.cost) <= tol {
-				return Some(TerminationReason::FunctionTolerance);
-			}
+		if let (Some(tol), Some(previous)) = (self.function_tolerance, status.previous_cost)
+			&& Float::abs(previous - status.cost) <= tol
+		{
+			return Some(TerminationReason::FunctionTolerance);
 		}
-		if let (Some(tol), Some(step)) = (self.step_tolerance, status.step_norm) {
-			if step <= tol {
-				return Some(TerminationReason::StepTolerance);
-			}
+		if let (Some(tol), Some(step)) = (self.step_tolerance, status.step_norm)
+			&& step <= tol
+		{
+			return Some(TerminationReason::StepTolerance);
 		}
 		if self
 			.max_iterations

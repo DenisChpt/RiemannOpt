@@ -738,7 +738,7 @@ impl PyAdSession {
 	fn quad_form(&mut self, x: VectorVar, a: MatrixVar) -> PyResult<ScalarVar> {
 		self.own(x.session)?;
 		self.own(a.session)?;
-		if a.rows != a.cols || a.cols != x.len {
+		if (a.rows, a.cols) != (x.len, x.len) {
 			return Err(mismatch(
 				"quad_form",
 				Shape::Vector(x.len),

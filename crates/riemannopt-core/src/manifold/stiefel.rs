@@ -12,7 +12,7 @@
 //! | Retraction | R_X(Z) = qf(X + Z), Q factor with positive diag(R) |
 //! | Inverse retraction | R⁻¹_X(Y) = YR − X with R upper triangular, (XᵀY)R + Rᵀ(XᵀY)ᵀ = 2I |
 //! | Vector transport | τ_{X→Y}(Z) = P_Y(Z) |
-//! | Hessian | Hess f(X)[Z] = P_X(∇²f(X)[Z] − Z sym(Xᵀ∇f(X))) |
+//! | Hessian | Hess f(X)\[Z\] = P_X(∇²f(X)\[Z\] − Z sym(Xᵀ∇f(X))) |
 //!
 //! References: Absil, Mahony & Sepulchre, *Optimization Algorithms on Matrix
 //! Manifolds* (2008), §3.3 and §5.5; Kaneko, Fiori & Tanaka, "Empirical
@@ -142,7 +142,7 @@ where
 		}
 	}
 
-	fn name(&self) -> &str {
+	fn name(&self) -> &'static str {
 		"Stiefel"
 	}
 
@@ -300,7 +300,7 @@ where
 		self.project_tangent(point, euclidean_grad, result, ws);
 	}
 
-	/// Hess f(X)[Z] = P_X(∇²f(X)[Z] − Z sym(Xᵀ∇f(X))).
+	/// Hess f(X)\[Z\] = P_X(∇²f(X)\[Z\] − Z sym(Xᵀ∇f(X))).
 	///
 	/// Z sym(XᵀG) is not tangent in general, so the projection must be
 	/// applied to the whole expression (Absil et al., 2008, §5.5.4).

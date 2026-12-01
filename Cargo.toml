@@ -70,8 +70,21 @@ pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 cargo = { level = "warn", priority = -1 }
 
-# Allow some pedantic lints that are too strict
+# The documentation writes mathematics in Unicode: subscripts such as P_x
+# or U_p are notation, not identifiers to put in backticks.
+doc_markdown = "allow"
+# Names follow the formulas they implement (x, y, u, v; xtx next to xty).
+many_single_char_names = "allow"
+similar_names = "allow"
+# Dimensions and counts converted to floats are far below 2^53.
+cast_precision_loss = "allow"
+# mul_add is a library call on targets without FMA, and rounds differently.
+suboptimal_flops = "allow"
+# Types are named after their module on purpose (sphere::SphereWorkspace).
 module_name_repetitions = "allow"
+# #[must_use] is reserved for results whose loss is a bug (builders).
 must_use_candidate = "allow"
-missing_errors_doc = "allow"
-missing_panics_doc = "allow"
+# Workspaces are created alike whatever their type, () included.
+let_unit_value = "allow"
+# Duplicated versions come from dependencies.
+multiple_crate_versions = "allow"

@@ -6,6 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 documentation = "https://docs.rs/riemannopt-autodiff"
 description = "Automatic differentiation for Riemannian optimization"
 
@@ -23,3 +25,5 @@ rand_distr = { workspace = true }
 [[bench]]
 name = "autodiff_bench"
 harness = false
+[lints]
+workspace = true

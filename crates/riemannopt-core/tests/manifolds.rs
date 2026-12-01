@@ -38,7 +38,7 @@ fn retract<M: Ambient>(m: &M, x: &M::Point, v: &M::TangentVector) -> M::Point {
 	y
 }
 
-pub fn random_point_is_on_manifold<M: Ambient>(m: &M) {
+fn random_point_is_on_manifold<M: Ambient>(m: &M) {
 	for seed in SEEDS {
 		let (x, _) = sample(m, seed);
 		assert!(
@@ -49,7 +49,7 @@ pub fn random_point_is_on_manifold<M: Ambient>(m: &M) {
 	}
 }
 
-pub fn random_tangent_is_unit_and_tangent<M: Ambient>(m: &M) {
+fn random_tangent_is_unit_and_tangent<M: Ambient>(m: &M) {
 	for seed in SEEDS {
 		let (x, v) = sample(m, seed);
 		let mut ws = m.create_workspace(&x);
@@ -67,7 +67,7 @@ pub fn random_tangent_is_unit_and_tangent<M: Ambient>(m: &M) {
 	}
 }
 
-pub fn inner_product_is_symmetric_positive_and_consistent<M: Ambient>(m: &M) {
+fn inner_product_is_symmetric_positive_and_consistent<M: Ambient>(m: &M) {
 	for seed in SEEDS {
 		let (x, u) = sample(m, seed);
 		let (_, w) = sample(m, seed + 100);
@@ -93,7 +93,7 @@ pub fn inner_product_is_symmetric_positive_and_consistent<M: Ambient>(m: &M) {
 	}
 }
 
-pub fn projection_is_tangent_and_idempotent<M: Ambient>(m: &M) {
+fn projection_is_tangent_and_idempotent<M: Ambient>(m: &M) {
 	for seed in SEEDS {
 		let (x, _) = sample(m, seed);
 		let Some(w) = m.random_ambient(&mut rng(seed + 7)) else {
@@ -118,7 +118,7 @@ pub fn projection_is_tangent_and_idempotent<M: Ambient>(m: &M) {
 	}
 }
 
-pub fn projection_is_orthogonal_for_induced_metrics<M: Ambient>(m: &M) {
+fn projection_is_orthogonal_for_induced_metrics<M: Ambient>(m: &M) {
 	if !m.induced_metric() {
 		return;
 	}
@@ -145,7 +145,7 @@ pub fn projection_is_orthogonal_for_induced_metrics<M: Ambient>(m: &M) {
 	}
 }
 
-pub fn retraction_at_zero_is_identity<M: Ambient>(m: &M) {
+fn retraction_at_zero_is_identity<M: Ambient>(m: &M) {
 	for seed in SEEDS {
 		let (x, v) = sample(m, seed);
 		let y = retract(m, &x, &scaled(m, 0.0, &v));
@@ -158,7 +158,7 @@ pub fn retraction_at_zero_is_identity<M: Ambient>(m: &M) {
 	}
 }
 
-pub fn retraction_stays_on_manifold<M: Ambient>(m: &M) {
+fn retraction_stays_on_manifold<M: Ambient>(m: &M) {
 	for seed in SEEDS {
 		let (x, v) = sample(m, seed);
 		let y = retract(m, &x, &scaled(m, 0.5, &v));
@@ -172,7 +172,7 @@ pub fn retraction_stays_on_manifold<M: Ambient>(m: &M) {
 
 /// (R_x(tv) − R_x(−tv)) / 2t = v + O(t²): the differential of the
 /// retraction at 0 is the identity.
-pub fn retraction_is_first_order<M: Ambient>(m: &M) {
+fn retraction_is_first_order<M: Ambient>(m: &M) {
 	let t = 1e-5;
 	for seed in SEEDS {
 		let (x, v) = sample(m, seed);
@@ -195,7 +195,7 @@ pub fn retraction_is_first_order<M: Ambient>(m: &M) {
 
 /// R⁻¹_x(R_x(tv)) = tv: exactly if the manifold claims an exact inverse,
 /// up to O(t²) otherwise.
-pub fn inverse_retraction_inverts_retraction<M: Ambient>(m: &M) {
+fn inverse_retraction_inverts_retraction<M: Ambient>(m: &M) {
 	let (t, tol) = if m.exact_inverse_retraction() {
 		(0.3, 1e-9)
 	} else {
@@ -217,7 +217,7 @@ pub fn inverse_retraction_inverts_retraction<M: Ambient>(m: &M) {
 	}
 }
 
-pub fn transport_lands_in_target_tangent_space<M: Ambient>(m: &M) {
+fn transport_lands_in_target_tangent_space<M: Ambient>(m: &M) {
 	for seed in SEEDS {
 		let (x, v) = sample(m, seed);
 		let y = retract(m, &x, &scaled(m, 0.5, &v));
@@ -236,7 +236,7 @@ pub fn transport_lands_in_target_tangent_space<M: Ambient>(m: &M) {
 
 /// The Riemannian gradient represents the differential: for an ambient
 /// gradient G and any tangent u, g_x(grad f, u) = ⟨G, u⟩ (Euclidean).
-pub fn riemannian_gradient_represents_differential<M: Ambient>(m: &M) {
+fn riemannian_gradient_represents_differential<M: Ambient>(m: &M) {
 	for seed in SEEDS {
 		let (x, u) = sample(m, seed);
 		let Some(g) = m.random_ambient(&mut rng(seed + 13)) else {
@@ -256,7 +256,7 @@ pub fn riemannian_gradient_represents_differential<M: Ambient>(m: &M) {
 }
 
 /// d(x, x) = 0, d is symmetric and d(x, R_x(tv)) = t‖v‖ + O(t²).
-pub fn distance_is_consistent<M: Ambient>(m: &M) {
+fn distance_is_consistent<M: Ambient>(m: &M) {
 	let t = 1e-4;
 	for seed in SEEDS {
 		let (x, v) = sample(m, seed);
@@ -283,7 +283,7 @@ pub fn distance_is_consistent<M: Ambient>(m: &M) {
 }
 
 /// `dimension()` equals the rank of a family of random tangent vectors.
-pub fn dimension_matches_tangent_space<M: Ambient>(m: &M) {
+fn dimension_matches_tangent_space<M: Ambient>(m: &M) {
 	let (x, _) = sample(m, 42);
 	let dim = m.dimension();
 	let mut rng = rng(43);

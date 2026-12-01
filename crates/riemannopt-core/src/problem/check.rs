@@ -62,7 +62,7 @@ where
 	relative_error(analytic, numeric)
 }
 
-/// Relative error ‖H_fd − Hess f(x)[ξ]‖_x / max(1, ‖Hess f(x)[ξ]‖_x), with
+/// Relative error ‖H_fd − Hess f(x)\[ξ\]‖_x / max(1, ‖Hess f(x)\[ξ\]‖_x), with
 ///
 /// ```text
 /// H_fd = (T_{c(h)→x} grad f(c(h)) − T_{c(−h)→x} grad f(c(−h))) / 2h,   c(t) = R_x(tξ),
@@ -95,10 +95,10 @@ where
 /// [`hessian_error`] with an explicit transport `transport(from, to, v,
 /// out, manifold_ws)`.
 ///
-/// H_fd → Hess f(x)[ξ] as h → 0 whenever the derivative of t ↦ T_{c(t)→x}
+/// H_fd → Hess f(x)\[ξ\] as h → 0 whenever the derivative of t ↦ T_{c(t)→x}
 /// at t = 0 vanishes, which holds for
 /// - Riemannian submanifolds of a Euclidean space with transport by
-///   orthogonal projection: Hess f(x)[ξ] = Proj_x(D grad f(x)[ξ])
+///   orthogonal projection: Hess f(x)\[ξ\] = Proj_x(D grad f(x)\[ξ\])
 ///   (Boumal, *An introduction to optimization on smooth manifolds*,
 ///   Cor. 5.16), and Proj_x is fixed along the curve;
 /// - the parallel transport of the Levi-Civita connection along geodesics,

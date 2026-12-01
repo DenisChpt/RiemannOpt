@@ -45,18 +45,24 @@ pub trait RealScalar:
 	+ std::ops::MulAssign
 	+ std::ops::DivAssign
 {
+	/// Converts from `f64`, rounding to the nearest representable value.
 	fn from_f64_const(v: f64) -> Self;
+	/// Converts from `usize`, exact below 2^53 for `f64` (2^24 for `f32`).
 	fn from_usize(v: usize) -> Self;
 }
 
 impl RealScalar for f32 {
 	#[inline]
+	#[expect(
+		clippy::cast_possible_truncation,
+		reason = "rounding to the nearest f32 is the conversion"
+	)]
 	fn from_f64_const(v: f64) -> Self {
-		v as f32
+		v as Self
 	}
 	#[inline]
 	fn from_usize(v: usize) -> Self {
-		v as f32
+		v as Self
 	}
 }
 
@@ -67,7 +73,7 @@ impl RealScalar for f64 {
 	}
 	#[inline]
 	fn from_usize(v: usize) -> Self {
-		v as f64
+		v as Self
 	}
 }
 
@@ -153,15 +159,19 @@ pub trait VectorOps<T: RealScalar>: VectorView<T> + Send + Sync {
 	// ── Arithmetic (new allocation) ──────────────────────────────────
 
 	/// self + other.
+	#[must_use]
 	fn add(&self, other: &Self) -> Self;
 
 	/// self - other.
+	#[must_use]
 	fn sub(&self, other: &Self) -> Self;
 
 	/// -self.
+	#[must_use]
 	fn neg(&self) -> Self;
 
 	/// Element-wise multiplication (Hadamard product).
+	#[must_use]
 	fn component_mul(&self, other: &Self) -> Self;
 
 	// ── In-place mutations (cont.) ───────────────────────────────────
@@ -191,6 +201,7 @@ pub trait VectorOps<T: RealScalar>: VectorView<T> + Send + Sync {
 	// ── Functional ────────────────────────────────────────────────────
 
 	/// Apply a function element-wise, returning a new vector.
+	#[must_use]
 	fn map(&self, f: impl FnMut(T) -> T) -> Self;
 }
 
@@ -209,9 +220,12 @@ pub trait MatrixView<T: RealScalar>: Sized + Clone + Debug {
 	where
 		Self: 'a;
 
+	/// Number of rows.
 	fn nrows(&self) -> usize;
+	/// Number of columns.
 	fn ncols(&self) -> usize;
 
+	/// Entry (i, j).
 	fn get(&self, i: usize, j: usize) -> T;
 
 	/// Extract column `j` as a borrowed view (zero-allocation).
@@ -286,7 +300,7 @@ pub trait MatrixOps<T: RealScalar>: MatrixView<T> + Send + Sync {
 	// ── View accessors (zero-allocation) ─────────────────────────────
 
 	/// Create a read-only view from a column-major slice (zero allocation).
-	fn view_from_column_slice<'a>(nrows: usize, ncols: usize, data: &'a [T]) -> Self::View<'a>;
+	fn view_from_column_slice(nrows: usize, ncols: usize, data: &[T]) -> Self::View<'_>;
 
 	/// Borrow the entire matrix as a view.
 	fn as_view(&self) -> Self::View<'_>;
@@ -303,16 +317,20 @@ pub trait MatrixOps<T: RealScalar>: MatrixView<T> + Send + Sync {
 	fn column_to_owned(&self, j: usize) -> Self::Col;
 
 	/// Transpose into a new owned matrix (allocates).
+	#[must_use]
 	fn transpose_to_owned(&self) -> Self;
 
 	/// Extract columns [start..start+count) as an owned matrix (allocates).
+	#[must_use]
 	fn columns_to_owned(&self, start: usize, count: usize) -> Self;
 
 	/// Extract rows [start..start+count) as an owned matrix (allocates).
+	#[must_use]
 	fn rows_to_owned(&self, start: usize, count: usize) -> Self;
 
 	// ── Element access ────────────────────────────────────────────────
 
+	/// Mutable reference to entry (i, j).
 	fn get_mut(&mut self, i: usize, j: usize) -> &mut T;
 
 	/// Set column `j` from a vector.
@@ -343,31 +361,38 @@ pub trait MatrixOps<T: RealScalar>: MatrixView<T> + Send + Sync {
 
 	// ── In-place mutations ────────────────────────────────────────────
 
+	/// self ← other, for matrices of the same shape.
 	fn copy_from(&mut self, other: &Self);
+	/// Sets every entry to `value`.
 	fn fill(&mut self, value: T);
+	/// self ← α self.
 	fn scale_mut(&mut self, alpha: T);
 
-	/// Column-scaling: self[i,j] = source[i,j] * diag[j].
+	/// Column-scaling: self\[i,j\] = source\[i,j\] * diag\[j\].
 	///
 	/// Computes `self = source * diag(diag)` without allocating a diagonal matrix.
-	/// Each column j of the result is column j of source scaled by diag[j].
+	/// Each column j of the result is column j of source scaled by diag\[j\].
 	fn scale_columns(&mut self, source: &Self, diag: &Self::Col);
 
 	// ── Arithmetic (new allocation) ───────────────────────────────────
 
 	/// Matrix-matrix product self * other.
+	#[must_use]
 	fn mat_mul(&self, other: &Self) -> Self;
 
 	/// Matrix-vector product self * v.
 	fn mat_vec(&self, v: &Self::Col) -> Self::Col;
 
 	/// self + other.
+	#[must_use]
 	fn add(&self, other: &Self) -> Self;
 
 	/// self - other.
+	#[must_use]
 	fn sub(&self, other: &Self) -> Self;
 
 	/// alpha * self.
+	#[must_use]
 	fn scale_by(&self, alpha: T) -> Self;
 
 	// ── In-place element-wise ─────────────────────────────────────────
@@ -417,13 +442,13 @@ pub trait MatrixOps<T: RealScalar>: MatrixView<T> + Send + Sync {
 	/// Zero-allocation transpose-matvec via `gemm_at` on column views.
 	fn mat_t_vec_axpy(&self, alpha: T, x: &Self::Col, beta: T, y: &mut Self::Col);
 
-	/// Accumulates the transpose of `src` into `self`: self[j,i] += alpha * src[i,j].
+	/// Accumulates the transpose of `src` into `self`: self\[j,i\] += alpha * src\[i,j\].
 	///
 	/// Zero-allocation. Default loops element-wise; backends override with
 	/// SIMD (e.g. faer `zip!` on transposed view).
 	fn add_transpose_of(&mut self, alpha: T, src: &Self);
 
-	/// Writes the transpose of `self` into `dst`: dst[j,i] = self[i,j].
+	/// Writes the transpose of `self` into `dst`: dst\[j,i\] = self\[i,j\].
 	///
 	/// Zero-allocation (dst must be pre-allocated with shape (ncols, nrows)).
 	/// Default loops element-wise; backends override with optimized kernels.
@@ -511,7 +536,9 @@ pub trait DecompositionOps<T: RealScalar>: MatrixOps<T> {
 /// that require additional trait bounds on `T` (e.g. nalgebra requires
 /// `NalgebraScalar + RealField`).
 pub trait LinAlgBackend<T: RealScalar>: Debug + Clone + Send + Sync + 'static {
+	/// Dense column vector.
 	type Vector: VectorOps<T>;
+	/// Dense column-major matrix, whose columns are [`Self::Vector`]s.
 	type Matrix: MatrixOps<T, Col = Self::Vector> + DecompositionOps<T>;
 }
 

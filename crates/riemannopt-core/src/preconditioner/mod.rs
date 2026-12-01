@@ -117,7 +117,14 @@ pub trait Preconditioner<T: Scalar, M: Manifold<T>>: Debug + Send + Sync {
 	/// Default: no-op. Stateless preconditioners (Identity, Jacobi) need
 	/// not override.
 	#[inline]
-	#[allow(unused_variables)]
+	#[allow(
+		unused_variables,
+		reason = "the default keeps no curvature information"
+	)]
+	#[expect(
+		clippy::too_many_arguments,
+		reason = "the pieces of one accepted step, as the solvers hold them"
+	)]
 	fn update(
 		&mut self,
 		manifold: &M,

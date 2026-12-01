@@ -21,3 +21,6 @@ default = ["faer-backend"]
 faer-backend = ["riemannopt-core/faer-backend"]
 nalgebra-backend = ["riemannopt-core/nalgebra-backend"]
 autodiff = ["dep:riemannopt-autodiff"]
+
+[lints]
+workspace = true

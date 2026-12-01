@@ -18,15 +18,27 @@ use crate::{
 //  Pose Estimation
 // ════════════════════════════════════════════════════════════════════════════
 
+/// Rigid registration of point sets (Wahba's problem with a translation):
+///
+/// ```text
+/// min_{(R, t) ∈ M₁ × ℝ³}  ½ Σⱼ wⱼ ‖R sⱼ + t − tⱼ‖²,
+/// ```
+///
+/// for source points sⱼ, target points tⱼ and weights wⱼ ≥ 0, R ranging
+/// over a manifold of 3×3 matrices (St(3, 3), the orthogonal group).
 #[derive(Debug, Clone)]
 pub struct PoseEstimation<T: Scalar, B: LinAlgBackend<T>> {
+	/// Source points sⱼ, the columns of a 3×m matrix.
 	pub sources: B::Matrix,
+	/// Target points tⱼ, the columns of a 3×m matrix.
 	pub targets: B::Matrix,
+	/// Weights wⱼ ≥ 0.
 	pub weights: B::Vector,
 	_phantom: PhantomData<B>,
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> PoseEstimation<T, B> {
+	/// Creates the problem for 3×m point sets and m weights.
 	pub fn new(sources: B::Matrix, targets: B::Matrix, weights: B::Vector) -> Self {
 		debug_assert_eq!(MatrixView::nrows(&sources), 3);
 		debug_assert_eq!(MatrixView::nrows(&targets), 3);
@@ -40,6 +52,7 @@ impl<T: Scalar, B: LinAlgBackend<T>> PoseEstimation<T, B> {
 		}
 	}
 
+	/// Creates the problem with the weights 1/m.
 	pub fn uniform(sources: B::Matrix, targets: B::Matrix) -> Self {
 		let m = MatrixView::ncols(&sources);
 		let w = T::one() / <T as RealScalar>::from_usize(m);
@@ -48,6 +61,7 @@ impl<T: Scalar, B: LinAlgBackend<T>> PoseEstimation<T, B> {
 	}
 }
 
+/// Workspace of [`PoseEstimation`].
 pub struct PoseWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	rp: B::Matrix,
 	residuals: B::Matrix,
@@ -219,15 +233,27 @@ where
 //  Coupled Matrix-Tensor Factorization
 // ════════════════════════════════════════════════════════════════════════════
 
+/// Factorisation of a matrix with a fixed diagonal core:
+///
+/// ```text
+/// min_{(A, B) ∈ M₁ × M₂}  ½ ‖D − A diag(c) Bᵀ‖²_F,
+/// ```
+///
+/// A and B ranging over manifolds of matrices, such as Stiefel manifolds
+/// for an SVD-like factorisation.
 #[derive(Debug, Clone)]
 pub struct CoupledFactorization<T: Scalar, B: LinAlgBackend<T>> {
+	/// The matrix D (m×n).
 	pub data: B::Matrix,
+	/// The diagonal c of the core (length r).
 	pub core_diag: B::Vector,
 	_phantom: PhantomData<B>,
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> CoupledFactorization<T, B> {
-	pub fn new(data: B::Matrix, core_diag: B::Vector) -> Self {
+	/// Creates the problem for D (m×n) and c (length r), with A m×r and
+	/// B n×r.
+	pub const fn new(data: B::Matrix, core_diag: B::Vector) -> Self {
 		Self {
 			data,
 			core_diag,
@@ -236,6 +262,7 @@ impl<T: Scalar, B: LinAlgBackend<T>> CoupledFactorization<T, B> {
 	}
 }
 
+/// Workspace of [`CoupledFactorization`].
 pub struct CoupledWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	a_scaled: B::Matrix,
 	approx: B::Matrix,

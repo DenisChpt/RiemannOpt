@@ -110,6 +110,12 @@ impl<T: Scalar, B: LinAlgBackend<T>> Debug for PSDCone<T, B> {
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> PSDCone<T, B> {
+	/// The cone of n×n positive semidefinite matrices, with a membership
+	/// tolerance of 10⁻¹⁰ on the eigenvalues.
+	///
+	/// # Panics
+	///
+	/// Panics if `n` is 0.
 	pub fn new(n: usize) -> Self {
 		assert!(n > 0, "PSD cone requires n ≥ 1");
 		Self {
@@ -121,6 +127,14 @@ impl<T: Scalar, B: LinAlgBackend<T>> PSDCone<T, B> {
 		}
 	}
 
+	/// The cone of n×n positive semidefinite matrices. Points are accepted
+	/// with eigenvalues down to −`tolerance`; in `strict` mode they must
+	/// exceed `tolerance`, and projections clip eigenvalues at ε instead of 0
+	/// (positive definite matrices).
+	///
+	/// # Panics
+	///
+	/// Panics if `n` is 0 or `tolerance` is outside (0, 1).
 	pub fn with_parameters(n: usize, tolerance: T, strict: bool) -> Self {
 		assert!(n > 0, "PSD cone requires n ≥ 1");
 		assert!(
@@ -136,19 +150,10 @@ impl<T: Scalar, B: LinAlgBackend<T>> PSDCone<T, B> {
 		}
 	}
 
+	/// The size n of the matrices.
 	#[inline]
-	pub fn matrix_size(&self) -> usize {
+	pub const fn matrix_size(&self) -> usize {
 		self.n
-	}
-
-	#[inline]
-	fn vec_to_mat(&self, vec: &B::Vector, mat: &mut B::Matrix) {
-		smat::<T, B>(vec, mat);
-	}
-
-	#[inline]
-	fn mat_to_vec(&self, mat: &B::Matrix, vec: &mut B::Vector) {
-		svec::<T, B>(mat, vec);
 	}
 
 	/// Clamp eigenvalues and reconstruct Q max(0,Λ) Qᵀ into `mat_out`.
@@ -205,7 +210,7 @@ where
 	}
 
 	#[inline]
-	fn name(&self) -> &str {
+	fn name(&self) -> &'static str {
 		"PSDCone"
 	}
 
@@ -220,7 +225,7 @@ where
 			return false;
 		}
 		let mut mat = B::Matrix::zeros(self.n, self.n);
-		self.vec_to_mat(point, &mut mat);
+		smat::<T, B>(point, &mut mat);
 
 		let mut eigenvalues = B::Vector::zeros(self.n);
 		let mut eigenvectors = B::Matrix::zeros(self.n, self.n);
@@ -249,14 +254,14 @@ where
 		}
 
 		let mut mat_x = B::Matrix::zeros(self.n, self.n);
-		self.vec_to_mat(point, &mut mat_x);
+		smat::<T, B>(point, &mut mat_x);
 
 		let mut eigenvalues = B::Vector::zeros(self.n);
 		let mut eigenvectors = B::Matrix::zeros(self.n, self.n);
 		mat_x.symmetric_eigen(&mut eigenvalues, &mut eigenvectors);
 
 		let mut mat_v = B::Matrix::zeros(self.n, self.n);
-		self.vec_to_mat(vector, &mut mat_v);
+		smat::<T, B>(vector, &mut mat_v);
 
 		for i in 0..self.n {
 			if eigenvalues.get(i).abs() < self.tolerance {
@@ -280,7 +285,7 @@ where
 	/// Cold path — allocates temporary eigen buffers.
 	fn project_point(&self, point: &Self::Point, result: &mut Self::Point) {
 		let mut mat = B::Matrix::zeros(self.n, self.n);
-		self.vec_to_mat(point, &mut mat);
+		smat::<T, B>(point, &mut mat);
 
 		let mut eigenvalues = B::Vector::zeros(self.n);
 		let mut eigenvectors = B::Matrix::zeros(self.n, self.n);
@@ -288,7 +293,7 @@ where
 
 		let mut temp = B::Matrix::zeros(self.n, self.n);
 		self.clamp_and_reconstruct(&mut eigenvalues, &eigenvectors, &mut temp, &mut mat);
-		self.mat_to_vec(&mat, result);
+		svec::<T, B>(&mat, result);
 	}
 
 	#[inline]
@@ -356,7 +361,7 @@ where
 		result.add_assign(tangent);
 
 		// 2. Unpack into symmetric matrix
-		self.vec_to_mat(result, &mut ws.mat_a);
+		smat::<T, B>(result, &mut ws.mat_a);
 
 		// 3. Eigendecomposition (mat_a is &self, not destroyed)
 		ws.mat_a
@@ -371,7 +376,7 @@ where
 		);
 
 		// 5. Repack to vector
-		self.mat_to_vec(&ws.mat_a, result);
+		svec::<T, B>(&ws.mat_a, result);
 	}
 
 	/// Y − X: the exact inverse of [`retract`](Self::retract) wherever
@@ -425,7 +430,7 @@ where
 		let mut mat = B::Matrix::zeros(self.n, self.n);
 		mat.gemm_bt(T::one(), scaled.as_view(), q.as_view(), T::zero());
 		utils::symmetrize_in_place(&mut mat, self.n);
-		self.mat_to_vec(&mat, result);
+		svec::<T, B>(&mat, result);
 	}
 
 	/// Gaussian symmetric direction, normalised (every symmetric matrix is

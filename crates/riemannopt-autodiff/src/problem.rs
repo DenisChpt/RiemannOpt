@@ -75,7 +75,7 @@ where
 	F: Fn(&mut AdSession<T, B>, VVar) -> SVar,
 {
 	/// Creates a new autodiff problem from a closure.
-	pub fn new(f: F) -> Self {
+	pub const fn new(f: F) -> Self {
 		Self {
 			f,
 			_phantom: PhantomData,
@@ -159,7 +159,7 @@ where
 		cost
 	}
 
-	/// Hess f(x)[v] from the Euclidean Hessian-vector product
+	/// Hess f(x)\[v\] from the Euclidean Hessian-vector product
 	/// ∇²f(x)v ≈ (∇f(x + hv) − ∇f(x − hv)) / 2h, the AD gradient being
 	/// exact; the error is O(h²) + O(ε/h), about ε^{2/3} relative.
 	fn riemannian_hessian_vector_product(
@@ -248,7 +248,9 @@ where
 	B: LinAlgBackend<T>,
 	F: Fn(&mut AdSession<T, B>, MVar) -> SVar,
 {
-	pub fn new(f: F) -> Self {
+	/// Creates the problem from a closure recording the cost of a matrix
+	/// point.
+	pub const fn new(f: F) -> Self {
 		Self {
 			f,
 			_phantom: PhantomData,
@@ -330,7 +332,7 @@ where
 		cost
 	}
 
-	/// Hess f(x)[v] from the Euclidean Hessian-vector product
+	/// Hess f(x)\[v\] from the Euclidean Hessian-vector product
 	/// ∇²f(x)v ≈ (∇f(x + hv) − ∇f(x − hv)) / 2h, the AD gradient being
 	/// exact; the error is O(h²) + O(ε/h), about ε^{2/3} relative.
 	fn riemannian_hessian_vector_product(

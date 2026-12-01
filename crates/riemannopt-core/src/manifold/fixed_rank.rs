@@ -21,7 +21,7 @@
 //! |---|---|
 //! | Dimension | k(m + n − k) |
 //! | Projection of an ambient Z | M = Uᵀ(ZV), U_p = ZV − UM, V_p = ZᵀU − VMᵀ |
-//! | Hessian | P_X(∇²f[Z]) + ((G V_p σ⁻¹)_⊥U, (Gᵀ U_p σ⁻¹)_⊥V) |
+//! | Hessian | P_X(∇²f\[Z\]) + ((G V_p σ⁻¹)_⊥U, (Gᵀ U_p σ⁻¹)_⊥V) |
 //! | Retraction | rank-k truncated SVD of X + Z |
 //! | Vector transport | projection onto the target tangent space |
 //!
@@ -171,15 +171,18 @@ where
 			.gemm_bt(-T::one(), point.v.as_view(), result.m.as_view(), T::one());
 	}
 
-	/// Riemannian Hessian Hess f(X)[ξ] from products of the Euclidean
+	/// Riemannian Hessian Hess f(X)\[ξ\] from products of the Euclidean
 	/// derivatives with the factors (Vandereycken, 2013):
 	///
-	/// - `hv` = ∇²f(X)[Z]·V and `htu` = ∇²f(X)[Z]ᵀ·U, Z the ambient form of ξ;
+	/// - `hv` = ∇²f(X)\[Z\]·V and `htu` = ∇²f(X)\[Z\]ᵀ·U, Z the ambient form of ξ;
 	/// - `gvp` = G·V_p and `gtup` = Gᵀ·U_p, G = ∇f(X).
 	///
-	/// Hess = P_X(∇²f[Z]) + ((G V_p σ⁻¹)_⊥U, (Gᵀ U_p σ⁻¹)_⊥V), where the
+	/// Hess = P_X(∇²f\[Z\]) + ((G V_p σ⁻¹)_⊥U, (Gᵀ U_p σ⁻¹)_⊥V), where the
 	/// curvature terms are added to U_p and V_p.
-	#[allow(clippy::too_many_arguments)]
+	#[expect(
+		clippy::too_many_arguments,
+		reason = "one argument per product of the Euclidean derivatives with the factors"
+	)]
 	pub fn hessian_from_products(
 		&self,
 		point: &FixedRankPoint<T, B>,
@@ -300,7 +303,7 @@ where
 		}
 	}
 
-	fn name(&self) -> &str {
+	fn name(&self) -> &'static str {
 		"FixedRank"
 	}
 
@@ -383,9 +386,9 @@ where
 
 	/// Metric projection retraction: the rank-k truncated SVD of X + Z.
 	///
-	/// X + Z = [U U_p] [[diag(σ) + M, I], [I, 0]] [V V_p]ᵀ, so with the thin
-	/// QR factors [U U_p] = Q_u R_u and [V V_p] = Q_v R_v only the 2k×2k
-	/// core R_u [[σ + M, I], [I, 0]] R_vᵀ needs an SVD (Vandereycken, 2013,
+	/// X + Z = \[U U_p\] [[diag(σ) + M, I], \[I, 0\]] \[V V_p\]ᵀ, so with the thin
+	/// QR factors \[U U_p\] = Q_u R_u and \[V V_p\] = Q_v R_v only the 2k×2k
+	/// core R_u [[σ + M, I], \[I, 0\]] R_vᵀ needs an SVD (Vandereycken, 2013,
 	/// §3; Manopt). O((m + n)k² + k³).
 	fn retract(
 		&self,

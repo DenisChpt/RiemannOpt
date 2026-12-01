@@ -13,9 +13,9 @@ use crate::convert::value_error;
 // ════════════════════════════════════════════════════════════════════════
 
 pub(crate) enum DynSolver {
-	SGD(SGD<f64>),
+	Sgd(SGD<f64>),
 	Adam(Adam<f64>),
-	LBFGS(LBFGS<f64>),
+	Lbfgs(LBFGS<f64>),
 	CG(ConjugateGradient<f64>),
 	TrustRegion(TrustRegion<f64>),
 }
@@ -27,9 +27,9 @@ pub(crate) enum DynSolver {
 macro_rules! with_solver {
 	($dyn:expr, |$s:ident| $body:expr) => {
 		match $dyn {
-			DynSolver::SGD($s) => $body,
+			DynSolver::Sgd($s) => $body,
 			DynSolver::Adam($s) => $body,
-			DynSolver::LBFGS($s) => $body,
+			DynSolver::Lbfgs($s) => $body,
 			DynSolver::CG($s) => $body,
 			DynSolver::TrustRegion($s) => $body,
 		}
@@ -98,7 +98,7 @@ pub fn sgd(
 		config = config.with_gradient_clip(positive("gradient_clip", clip)?);
 	}
 	Ok(PySolver {
-		inner: DynSolver::SGD(SGD::new(config)),
+		inner: DynSolver::Sgd(SGD::new(config)),
 	})
 }
 
@@ -128,7 +128,7 @@ pub fn lbfgs(memory: usize) -> PyResult<PySolver> {
 		return Err(value_error("memory must be at least 1"));
 	}
 	Ok(PySolver {
-		inner: DynSolver::LBFGS(LBFGS::new(LBFGSConfig {
+		inner: DynSolver::Lbfgs(LBFGS::new(LBFGSConfig {
 			memory_size: memory,
 			..LBFGSConfig::default()
 		})),

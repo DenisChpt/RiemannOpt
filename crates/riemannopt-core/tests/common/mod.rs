@@ -2,7 +2,7 @@
 //! ambient embedding of every manifold, used to state geometric properties
 //! in coordinates.
 
-#![allow(dead_code)]
+#![allow(dead_code, reason = "each test crate uses part of the helpers")]
 
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -36,7 +36,7 @@ pub fn random_matrix(rng: &mut StdRng, rows: usize, cols: usize) -> Mat64 {
 
 pub fn random_symmetric(rng: &mut StdRng, n: usize) -> Mat64 {
 	let a = random_matrix(rng, n, n);
-	Mat64::from_fn(n, n, |i, j| 0.5 * (a[(i, j)] + a[(j, i)]))
+	Mat64::from_fn(n, n, |i, j| f64::midpoint(a[(i, j)], a[(j, i)]))
 }
 
 /// AᵀA/n + I: symmetric positive definite and well conditioned.

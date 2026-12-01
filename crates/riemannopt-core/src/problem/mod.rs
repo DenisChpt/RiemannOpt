@@ -81,7 +81,7 @@ pub trait Problem<T: Scalar, M: Manifold<T>>: Debug {
 		c
 	}
 
-	/// Computes the Riemannian Hessian-vector product Hess f(x)[ξ] in-place.
+	/// Computes the Riemannian Hessian-vector product Hess f(x)\[ξ\] in-place.
 	///
 	/// Required only by second-order solvers.
 	/// Default panics at runtime.
@@ -108,14 +108,19 @@ pub trait Problem<T: Scalar, M: Manifold<T>>: Debug {
 /// Transparent wrapper that counts cost, gradient, and Hessian evaluations.
 #[derive(Debug)]
 pub struct CountingProblem<P> {
+	/// The wrapped problem.
 	pub inner: P,
+	/// Number of cost evaluations, including those made with a gradient.
 	pub cost_count: AtomicUsize,
+	/// Number of gradient evaluations.
 	pub gradient_count: AtomicUsize,
+	/// Number of Hessian-vector products.
 	pub hessian_count: AtomicUsize,
 }
 
 impl<P> CountingProblem<P> {
-	pub fn new(inner: P) -> Self {
+	/// Wraps `inner`, with all counts at 0.
+	pub const fn new(inner: P) -> Self {
 		Self {
 			inner,
 			cost_count: AtomicUsize::new(0),
@@ -124,12 +129,14 @@ impl<P> CountingProblem<P> {
 		}
 	}
 
+	/// Sets all counts to 0.
 	pub fn reset_counts(&self) {
 		self.cost_count.store(0, Ordering::Relaxed);
 		self.gradient_count.store(0, Ordering::Relaxed);
 		self.hessian_count.store(0, Ordering::Relaxed);
 	}
 
+	/// The counts (costs, gradients, Hessian-vector products).
 	pub fn counts(&self) -> (usize, usize, usize) {
 		(
 			self.cost_count.load(Ordering::Relaxed),
@@ -224,14 +231,18 @@ use std::marker::PhantomData;
 /// Quadratic cost f(x) = ½ xᵀAx + bᵀx + c.
 #[derive(Debug, Clone)]
 pub struct QuadraticCost<T: Scalar, B: LinAlgBackend<T>> {
+	/// The symmetric matrix A.
 	pub a: B::Matrix,
+	/// The linear term b.
 	pub b: B::Vector,
+	/// The constant c.
 	pub c: T,
 	_phantom: PhantomData<B>,
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> QuadraticCost<T, B> {
-	pub fn new(a: B::Matrix, b: B::Vector, c: T) -> Self {
+	/// Creates the cost for a symmetric `a`: the gradient Ax + b assumes it.
+	pub const fn new(a: B::Matrix, b: B::Vector, c: T) -> Self {
 		Self {
 			a,
 			b,

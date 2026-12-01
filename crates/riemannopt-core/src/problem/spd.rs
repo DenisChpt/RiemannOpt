@@ -136,6 +136,7 @@ where
 pub struct MetricLearning<T: Scalar, B: LinAlgBackend<T>> {
 	similar_sum: B::Matrix,
 	dissimilar_diffs: Vec<B::Vector>,
+	/// Weight α > 0 of the barrier on the dissimilar pairs.
 	pub alpha: T,
 	_phantom: PhantomData<B>,
 }
@@ -241,7 +242,7 @@ where
 		manifold.euclidean_to_riemannian_gradient(point, &ws.egrad, result, manifold_ws);
 	}
 
-	/// ∇²f(M)[ξ] = α Σ_dissimilar (dᵀξd)/(dᵀMd)² · ddᵀ.
+	/// ∇²f(M)\[ξ\] = α Σ_dissimilar (dᵀξd)/(dᵀMd)² · ddᵀ.
 	fn riemannian_hessian_vector_product(
 		&self,
 		manifold: &M,
@@ -298,12 +299,15 @@ impl<T: Scalar, B: LinAlgBackend<T>> MetricLearning<T, B> {
 /// Σ = S / n_eff.
 #[derive(Debug, Clone)]
 pub struct GaussianMixtureCovariance<T: Scalar, B: LinAlgBackend<T>> {
+	/// The responsibility-weighted scatter matrix S.
 	pub scatter: B::Matrix,
+	/// The effective sample count n_eff = Σⱼ γⱼ > 0.
 	pub n_eff: T,
 	_phantom: PhantomData<B>,
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> GaussianMixtureCovariance<T, B> {
+	/// Creates the problem for a scatter matrix S and n_eff > 0.
 	pub fn new(scatter: B::Matrix, n_eff: T) -> Self {
 		debug_assert!(n_eff > T::zero());
 		Self {
@@ -313,6 +317,9 @@ impl<T: Scalar, B: LinAlgBackend<T>> GaussianMixtureCovariance<T, B> {
 		}
 	}
 
+	/// Creates the problem from samples (the columns of `data`), the
+	/// component mean μ and the responsibilities γⱼ:
+	/// S = Σⱼ γⱼ (xⱼ − μ)(xⱼ − μ)ᵀ and n_eff = Σⱼ γⱼ.
 	pub fn from_data(data: &B::Matrix, mean: &B::Vector, responsibilities: &[T]) -> Self {
 		let n = MatrixView::nrows(data);
 		let m = MatrixView::ncols(data);
@@ -403,8 +410,8 @@ where
 		manifold.euclidean_to_riemannian_gradient(point, &ws.egrad, result, manifold_ws);
 	}
 
-	/// With A = Σ⁻¹ and dA[ξ] = −AξA:
-	/// ∇²f(Σ)[ξ] = −½ AξA + (AξA·SA + AS·AξA) / (2 n_eff).
+	/// With A = Σ⁻¹ and dA\[ξ\] = −AξA:
+	/// ∇²f(Σ)\[ξ\] = −½ AξA + (AξA·SA + AS·AξA) / (2 n_eff).
 	fn riemannian_hessian_vector_product(
 		&self,
 		manifold: &M,

@@ -58,36 +58,51 @@ impl<T: Scalar> Default for AdamConfig<T> {
 }
 
 impl<T: Scalar> AdamConfig<T> {
+	/// The default configuration of Kingma & Ba: α = 10⁻³, β₁ = 0.9,
+	/// β₂ = 0.999, ε = 10⁻⁸.
 	pub fn new() -> Self {
 		Self::default()
 	}
 
-	pub fn with_learning_rate(mut self, learning_rate: T) -> Self {
+	/// Sets the learning rate α.
+	#[must_use]
+	pub const fn with_learning_rate(mut self, learning_rate: T) -> Self {
 		self.learning_rate = learning_rate;
 		self
 	}
 
-	pub fn with_beta1(mut self, beta1: T) -> Self {
+	/// Sets the decay β₁ ∈ [0, 1) of the first moment.
+	#[must_use]
+	pub const fn with_beta1(mut self, beta1: T) -> Self {
 		self.beta1 = beta1;
 		self
 	}
 
-	pub fn with_beta2(mut self, beta2: T) -> Self {
+	/// Sets the decay β₂ ∈ [0, 1) of the second moment.
+	#[must_use]
+	pub const fn with_beta2(mut self, beta2: T) -> Self {
 		self.beta2 = beta2;
 		self
 	}
 
-	pub fn with_epsilon(mut self, epsilon: T) -> Self {
+	/// Sets ε > 0.
+	#[must_use]
+	pub const fn with_epsilon(mut self, epsilon: T) -> Self {
 		self.epsilon = epsilon;
 		self
 	}
 
-	pub fn with_amsgrad(mut self) -> Self {
+	/// Uses AMSGrad's running maximum of the second moment (Reddi et al.,
+	/// 2018).
+	#[must_use]
+	pub const fn with_amsgrad(mut self) -> Self {
 		self.use_amsgrad = true;
 		self
 	}
 
-	pub fn with_gradient_clip(mut self, threshold: T) -> Self {
+	/// Rescales the gradient to norm `threshold` when longer.
+	#[must_use]
+	pub const fn with_gradient_clip(mut self, threshold: T) -> Self {
 		self.gradient_clip = Some(threshold);
 		self
 	}
@@ -101,7 +116,7 @@ pub struct Adam<T: Scalar> {
 
 impl<T: Scalar> Adam<T> {
 	/// Creates a new Adam optimizer with the given configuration.
-	pub fn new(config: AdamConfig<T>) -> Self {
+	pub const fn new(config: AdamConfig<T>) -> Self {
 		Self { config }
 	}
 
@@ -110,7 +125,8 @@ impl<T: Scalar> Adam<T> {
 		Self::new(AdamConfig::default())
 	}
 
-	pub fn config(&self) -> &AdamConfig<T> {
+	/// The configuration.
+	pub const fn config(&self) -> &AdamConfig<T> {
 		&self.config
 	}
 }
@@ -177,11 +193,11 @@ impl<T: Scalar> Solver<T> for Adam<T> {
 		let (mut beta1_pow, mut beta2_pow) = (T::one(), T::one());
 
 		while termination.is_none() {
-			if let Some(threshold) = gradient_clip {
-				if grad_norm > threshold {
-					manifold.scale_tangent(threshold / grad_norm, &mut gradient);
-					grad_norm = threshold;
-				}
+			if let Some(threshold) = gradient_clip
+				&& grad_norm > threshold
+			{
+				manifold.scale_tangent(threshold / grad_norm, &mut gradient);
+				grad_norm = threshold;
 			}
 
 			// ── Moments ─────────────────────────────────────────────────
@@ -198,8 +214,8 @@ impl<T: Scalar> Solver<T> for Adam<T> {
 			manifold.scale_tangent(beta1, &mut first_moment);
 			manifold.axpy_tangent(T::one() - beta1, &gradient, &mut first_moment);
 			second_moment = beta2 * second_moment + (T::one() - beta2) * grad_norm * grad_norm;
-			beta1_pow = beta1_pow * beta1;
-			beta2_pow = beta2_pow * beta2;
+			beta1_pow *= beta1;
+			beta2_pow *= beta2;
 			let mut v_hat = second_moment / (T::one() - beta2_pow);
 			if use_amsgrad {
 				max_second_moment = max_second_moment.max(v_hat);

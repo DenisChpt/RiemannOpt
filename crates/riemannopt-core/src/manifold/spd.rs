@@ -15,7 +15,7 @@
 //! | Dimension | n(n + 1)/2 |
 //! | Projection | sym(Z) = (Z + Zᵀ)/2 |
 //! | Riemannian gradient | P sym(G) P |
-//! | Hessian | P sym(∇²f[ξ]) P + sym(ξ sym(G) P) |
+//! | Hessian | P sym(∇²f\[ξ\]) P + sym(ξ sym(G) P) |
 //! | Retraction (second order) | R_P(V) = P + V + ½ V P⁻¹ V |
 //! | Inverse retraction | P^{½} (P^{-½}(2Q − P)P^{-½})^{½} P^{½} − P |
 //! | Vector transport | identity (every tangent space is Sym(n)) |
@@ -283,7 +283,7 @@ where
 		}
 	}
 
-	fn name(&self) -> &str {
+	fn name(&self) -> &'static str {
 		"SPD"
 	}
 
@@ -436,7 +436,7 @@ where
 		Self::congruence(point, &ws.buf_d, &mut ws.buf_c, result);
 	}
 
-	/// Hess f(P)[ξ] = P sym(∇²f[ξ]) P + sym(ξ sym(G) P).
+	/// Hess f(P)\[ξ\] = P sym(∇²f\[ξ\]) P + sym(ξ sym(G) P).
 	#[inline]
 	fn euclidean_to_riemannian_hessian(
 		&self,

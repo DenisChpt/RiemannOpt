@@ -14,7 +14,7 @@
 //! | Retraction | R_Y(Z) = span(Y + Z), represented by qf(Y + Z) |
 //! | Inverse retraction | R⁻¹_Y(Ỹ) = Ỹ(YᵀỸ)⁻¹ − Y |
 //! | Vector transport | τ_{Y→Ỹ}(Z) = P_Ỹ(Z) |
-//! | Hessian | Hess f(Y)[Z] = P_Y(∇²f(Y)[Z]) − Z(Yᵀ∇f(Y)) |
+//! | Hessian | Hess f(Y)\[Z\] = P_Y(∇²f(Y)\[Z\]) − Z(Yᵀ∇f(Y)) |
 //! | Distance | ‖θ‖₂, θ the principal angles between the subspaces |
 //!
 //! References: Edelman, Arias & Smith, "The geometry of algorithms with
@@ -95,7 +95,6 @@ where
 {
 	/// `vector ← vector − Y(Yᵀ vector)`, in place.
 	fn project_in_place(
-		&self,
 		point: &B::Matrix,
 		vector: &mut B::Matrix,
 		ws: &mut GrassmannWorkspace<T, B>,
@@ -127,7 +126,7 @@ where
 		}
 	}
 
-	fn name(&self) -> &str {
+	fn name(&self) -> &'static str {
 		"Grassmann"
 	}
 
@@ -182,7 +181,7 @@ where
 		ws: &mut Self::Workspace,
 	) {
 		result.copy_from(vector);
-		self.project_in_place(point, result, ws);
+		Self::project_in_place(point, result, ws);
 	}
 
 	#[inline]
@@ -255,7 +254,7 @@ where
 		self.project_tangent(point, euclidean_grad, result, ws);
 	}
 
-	/// Hess f(Y)[Z] = P_Y(∇²f(Y)[Z]) − Z(Yᵀ∇f(Y)).
+	/// Hess f(Y)\[Z\] = P_Y(∇²f(Y)\[Z\]) − Z(Yᵀ∇f(Y)).
 	///
 	/// The correction is already horizontal since Yᵀ Z = 0 (Absil et al.,
 	/// 2008, §5.5.4); YᵀG is symmetric for any cost invariant under
@@ -316,7 +315,7 @@ where
 	) {
 		let mut ws = self.create_workspace(point);
 		utils::fill_normal_matrix(result, rng);
-		self.project_in_place(point, result, &mut ws);
+		Self::project_in_place(point, result, &mut ws);
 		result.scale_mut(result.norm().recip());
 	}
 

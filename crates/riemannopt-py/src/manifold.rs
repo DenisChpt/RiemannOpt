@@ -20,7 +20,7 @@ pub(crate) enum DynManifold {
 	Hyperbolic(Hyperbolic<T, B>),
 	Stiefel(Stiefel<T, B>),
 	Grassmann(Grassmann<T, B>),
-	SPD(SPD<T, B>),
+	Spd(SPD<T, B>),
 	Oblique(Oblique<T, B>),
 }
 
@@ -33,7 +33,7 @@ macro_rules! with_manifold {
 			DynManifold::Hyperbolic($m) => $body,
 			DynManifold::Stiefel($m) => $body,
 			DynManifold::Grassmann($m) => $body,
-			DynManifold::SPD($m) => $body,
+			DynManifold::Spd($m) => $body,
 			DynManifold::Oblique($m) => $body,
 		}
 	};
@@ -171,7 +171,7 @@ impl PyManifold {
 	}
 }
 
-fn manifold(inner: DynManifold, description: String) -> PyManifold {
+const fn manifold(inner: DynManifold, description: String) -> PyManifold {
 	PyManifold { inner, description }
 }
 
@@ -239,7 +239,7 @@ pub fn spd(n: usize) -> PyResult<PyManifold> {
 	if n < 1 {
 		return Err(value_error("spd(n) needs n ≥ 1, got 0"));
 	}
-	Ok(manifold(DynManifold::SPD(SPD::new(n)), format!("spd({n})")))
+	Ok(manifold(DynManifold::Spd(SPD::new(n)), format!("spd({n})")))
 }
 
 /// The Poincaré ball model of n-dimensional hyperbolic space with the

@@ -78,7 +78,7 @@ impl<T: Scalar, B: LinAlgBackend<T>> Euclidean<T, B> {
 
 	/// Returns the dimension of the space.
 	#[inline]
-	pub fn dim(&self) -> usize {
+	pub const fn dim(&self) -> usize {
 		self.n
 	}
 }
@@ -96,7 +96,7 @@ where
 	fn create_workspace(&self, _proto_point: &Self::Point) -> Self::Workspace {}
 
 	#[inline]
-	fn name(&self) -> &str {
+	fn name(&self) -> &'static str {
 		"Euclidean"
 	}
 

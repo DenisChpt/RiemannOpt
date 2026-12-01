@@ -69,16 +69,23 @@ impl<T: Scalar> Default for NewtonConfig<T> {
 }
 
 impl<T: Scalar> NewtonConfig<T> {
+	/// The default configuration: regularisation 10⁻⁸, 100 tCG iterations,
+	/// forcing factor 0.1.
 	pub fn new() -> Self {
 		Self::default()
 	}
 
-	pub fn with_regularization(mut self, reg: T) -> Self {
+	/// Sets the shift λ of the Newton system (Hess f + λI) d = −grad f.
+	#[must_use]
+	pub const fn with_regularization(mut self, reg: T) -> Self {
 		self.hessian_regularization = reg;
 		self
 	}
 
-	pub fn with_cg_params(mut self, max_iter: usize, tol_factor: T) -> Self {
+	/// Sets the budget of the inner tCG and its forcing factor θ: it stops
+	/// when ‖r‖ ≤ min(θ‖g‖, ‖g‖²), which gives superlinear convergence.
+	#[must_use]
+	pub const fn with_cg_params(mut self, max_iter: usize, tol_factor: T) -> Self {
 		self.max_cg_iterations = max_iter;
 		self.cg_tolerance_factor = tol_factor;
 		self
@@ -92,15 +99,17 @@ pub struct Newton<T: Scalar> {
 }
 
 impl<T: Scalar> Newton<T> {
-	pub fn new(config: NewtonConfig<T>) -> Self {
+	/// Creates the solver.
+	pub const fn new(config: NewtonConfig<T>) -> Self {
 		Self { config }
 	}
 
+	/// Creates the solver with [`NewtonConfig::default`].
 	pub fn with_default_config() -> Self {
 		Self::new(NewtonConfig::default())
 	}
 
-	/// Solves the Newton system Hess_f(x)[d] = −grad_f(x) using preconditioned
+	/// Solves the Newton system Hess_f(x)\[d\] = −grad_f(x) using preconditioned
 	/// Truncated Conjugate Gradient (tCG).
 	///
 	/// When `use_pre` is `true`, the CG recurrence uses z = P⁻¹r:
@@ -112,7 +121,10 @@ impl<T: Scalar> Newton<T> {
 	///
 	/// # Returns
 	/// Whether the returned direction is guaranteed to be a descent direction.
-	#[allow(clippy::too_many_arguments)]
+	#[expect(
+		clippy::too_many_arguments,
+		reason = "buffers are passed in, so that the hot path does not allocate"
+	)]
 	fn solve_newton_system<M, P, Pre>(
 		&self,
 		problem: &P,
@@ -126,7 +138,7 @@ impl<T: Scalar> Newton<T> {
 		cg_p: &mut M::TangentVector,
 		cg_hp: &mut M::TangentVector,
 		use_pre: bool,
-		preconditioner: &mut Pre,
+		preconditioner: &Pre,
 		pre_ws: &mut Pre::Workspace,
 		prob_ws: &mut P::Workspace,
 		man_ws: &mut M::Workspace,
@@ -219,10 +231,14 @@ impl<T: Scalar> Newton<T> {
 }
 
 impl<T: Scalar> Solver<T> for Newton<T> {
-	fn name(&self) -> &str {
+	fn name(&self) -> &'static str {
 		"Riemannian Newton (truncated CG)"
 	}
 
+	#[expect(
+		clippy::too_many_lines,
+		reason = "the iteration follows the reference algorithm step by step"
+	)]
 	fn solve<M, P, Pre>(
 		&mut self,
 		problem: &P,

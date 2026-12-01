@@ -25,7 +25,9 @@ use crate::{
 /// f(x) = Σᵢ [ a·(xᵢ₊₁ − xᵢ²)² + (b − xᵢ)² ]
 #[derive(Debug, Clone)]
 pub struct Rosenbrock<T: Scalar, B: LinAlgBackend<T>> {
+	/// Weight a of the coupling terms (100 for the classical function).
 	pub a: T,
+	/// Location b of the minimiser (b, …, b) (1 classically).
 	pub b: T,
 	_phantom: PhantomData<B>,
 }
@@ -41,11 +43,13 @@ impl<T: Scalar, B: LinAlgBackend<T>> Default for Rosenbrock<T, B> {
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> Rosenbrock<T, B> {
+	/// The classical function, a = 100 and b = 1.
 	pub fn new() -> Self {
 		Self::default()
 	}
 
-	pub fn with_parameters(a: T, b: T) -> Self {
+	/// The function with the given a and b.
+	pub const fn with_parameters(a: T, b: T) -> Self {
 		Self {
 			a,
 			b,
@@ -54,6 +58,7 @@ impl<T: Scalar, B: LinAlgBackend<T>> Rosenbrock<T, B> {
 	}
 }
 
+/// Workspace of [`Rosenbrock`].
 pub struct RosenbrockWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	egrad: B::Vector,
 	ehvp: B::Vector,
@@ -211,6 +216,7 @@ where
 /// f(x) = An + Σᵢ [xᵢ² − A·cos(2πxᵢ)]
 #[derive(Debug, Clone)]
 pub struct Rastrigin<T: Scalar, B: LinAlgBackend<T>> {
+	/// The amplitude A (10 classically).
 	pub amplitude: T,
 	_phantom: PhantomData<B>,
 }
@@ -225,11 +231,13 @@ impl<T: Scalar, B: LinAlgBackend<T>> Default for Rastrigin<T, B> {
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> Rastrigin<T, B> {
+	/// The classical function, A = 10.
 	pub fn new() -> Self {
 		Self::default()
 	}
 
-	pub fn with_amplitude(amplitude: T) -> Self {
+	/// The function with amplitude A.
+	pub const fn with_amplitude(amplitude: T) -> Self {
 		Self {
 			amplitude,
 			_phantom: PhantomData,
@@ -237,6 +245,7 @@ impl<T: Scalar, B: LinAlgBackend<T>> Rastrigin<T, B> {
 	}
 }
 
+/// Workspace of [`Rastrigin`].
 pub struct RastriginWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	egrad: B::Vector,
 	ehvp: B::Vector,
@@ -367,16 +376,19 @@ where
 /// f(w) = (1/2m) ‖Xw − y‖² + (λ/2) ‖w‖²
 #[derive(Debug, Clone)]
 pub struct RidgeRegression<T: Scalar, B: LinAlgBackend<T>> {
-	pub x: B::Matrix,
+	x: B::Matrix,
 	xtx: B::Matrix,
 	xty: B::Vector,
 	half_y_sq: T,
-	pub y: B::Vector,
+	y: B::Vector,
+	/// Regularisation weight λ ≥ 0.
 	pub lambda: T,
 	inv_m: T,
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> RidgeRegression<T, B> {
+	/// Creates the problem for samples X (m×n, one per row), targets y and
+	/// λ ≥ 0.
 	pub fn new(x: B::Matrix, y: B::Vector, lambda: T) -> Self {
 		debug_assert!(lambda >= T::zero());
 		let m = MatrixView::nrows(&x);
@@ -401,8 +413,19 @@ impl<T: Scalar, B: LinAlgBackend<T>> RidgeRegression<T, B> {
 			inv_m,
 		}
 	}
+
+	/// The design matrix X (m×n), one sample per row.
+	pub const fn x(&self) -> &B::Matrix {
+		&self.x
+	}
+
+	/// The targets y (length m).
+	pub const fn y(&self) -> &B::Vector {
+		&self.y
+	}
 }
 
+/// Workspace of [`RidgeRegression`].
 pub struct RidgeRegressionWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	egrad: B::Vector,
 	xtxw: B::Vector,
@@ -520,14 +543,17 @@ where
 /// ∇²f(w) = (1/m) Σᵢ σ(zᵢ)σ(−zᵢ) yᵢ² xᵢxᵢᵀ + λI, where zᵢ = yᵢ xᵢᵀw.
 #[derive(Debug, Clone)]
 pub struct LogisticRegression<T: Scalar, B: LinAlgBackend<T>> {
-	pub x: B::Matrix,
+	x: B::Matrix,
 	xt: B::Matrix,
-	pub y: B::Vector,
+	y: B::Vector,
+	/// Regularisation weight λ ≥ 0.
 	pub lambda: T,
 	inv_m: T,
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> LogisticRegression<T, B> {
+	/// Creates the problem for samples X (m×n, one per row), labels
+	/// y ∈ {−1, +1}ᵐ and λ ≥ 0.
 	pub fn new(x: B::Matrix, y: B::Vector, lambda: T) -> Self {
 		debug_assert!(lambda >= T::zero());
 		let m = MatrixView::nrows(&x);
@@ -542,8 +568,19 @@ impl<T: Scalar, B: LinAlgBackend<T>> LogisticRegression<T, B> {
 			inv_m,
 		}
 	}
+
+	/// The samples X (m×n), one per row.
+	pub const fn x(&self) -> &B::Matrix {
+		&self.x
+	}
+
+	/// The labels y ∈ {−1, +1}ᵐ.
+	pub const fn y(&self) -> &B::Vector {
+		&self.y
+	}
 }
 
+/// Workspace of [`LogisticRegression`].
 pub struct LogisticRegressionWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	margins: B::Vector,
 	weights: B::Vector,

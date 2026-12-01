@@ -16,22 +16,25 @@ use num_traits::Float;
 /// and workspaces are represented as tuples of the underlying components.
 #[derive(Debug, Clone)]
 pub struct Product<M1, M2> {
+	/// The first factor M₁.
 	pub manifold1: M1,
+	/// The second factor M₂.
 	pub manifold2: M2,
 }
 
 impl<M1, M2> Product<M1, M2> {
 	/// Creates a new static product manifold M₁ × M₂.
 	#[inline]
-	pub fn new(manifold1: M1, manifold2: M2) -> Self {
+	pub const fn new(manifold1: M1, manifold2: M2) -> Self {
 		Self {
 			manifold1,
 			manifold2,
 		}
 	}
 
+	/// The factors (M₁, M₂).
 	#[inline]
-	pub fn components(&self) -> (&M1, &M2) {
+	pub const fn components(&self) -> (&M1, &M2) {
 		(&self.manifold1, &self.manifold2)
 	}
 }
@@ -55,7 +58,7 @@ where
 	}
 
 	#[inline]
-	fn name(&self) -> &str {
+	fn name(&self) -> &'static str {
 		"Product"
 	}
 
@@ -310,6 +313,6 @@ where
 
 /// Creates a static product manifold with type inference.
 #[inline]
-pub fn product<M1, M2>(manifold1: M1, manifold2: M2) -> Product<M1, M2> {
+pub const fn product<M1, M2>(manifold1: M1, manifold2: M2) -> Product<M1, M2> {
 	Product::new(manifold1, manifold2)
 }

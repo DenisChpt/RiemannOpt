@@ -36,7 +36,7 @@ pub enum Shape {
 
 impl Shape {
 	/// Shape of an array with dimensions `dims`, if it is 1-D or 2-D.
-	pub fn of_array(dims: &[usize]) -> Option<Self> {
+	pub const fn of_array(dims: &[usize]) -> Option<Self> {
 		match *dims {
 			[n] => Some(Self::Vector(n)),
 			[rows, cols] => Some(Self::Matrix(rows, cols)),
@@ -92,19 +92,19 @@ pub fn matrix_from_numpy(array: &PyReadonlyArrayDyn<'_, f64>) -> PyResult<Mat64>
 }
 
 fn vector_from_view(view: ArrayView1<'_, f64>) -> Vec64 {
-	match view.as_slice() {
-		Some(slice) => Vec64::from_slice(slice),
-		None => Vec64::from_fn(view.len(), |i| view[i]),
-	}
+	view.as_slice().map_or_else(
+		|| Vec64::from_fn(view.len(), |i| view[i]),
+		Vec64::from_slice,
+	)
 }
 
 /// One slice copy for Fortran order, element-wise otherwise.
 fn matrix_from_view(view: ArrayView2<'_, f64>) -> Mat64 {
 	let (rows, cols) = view.dim();
-	match view.t().as_slice() {
-		Some(columns) => Mat64::from_column_slice(rows, cols, columns),
-		None => Mat64::from_fn(rows, cols, |i, j| view[[i, j]]),
-	}
+	view.t().as_slice().map_or_else(
+		|| Mat64::from_fn(rows, cols, |i, j| view[[i, j]]),
+		|columns| Mat64::from_column_slice(rows, cols, columns),
+	)
 }
 
 /// Copies a 1-D array.
@@ -129,6 +129,6 @@ pub fn symmetric_part(array: &PyReadonlyArray2<'_, f64>, name: &str) -> PyResult
 		)));
 	}
 	Ok(Mat64::from_fn(rows, cols, |i, j| {
-		0.5 * (view[[i, j]] + view[[j, i]])
+		f64::midpoint(view[[i, j]], view[[j, i]])
 	}))
 }

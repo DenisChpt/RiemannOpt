@@ -30,7 +30,8 @@ fn enable_parallelism() {
 }
 
 #[pymodule]
-fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+#[pyo3(name = "_native")]
+fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 	m.add_function(wrap_pyfunction!(disable_parallelism, m)?)?;
 	m.add_function(wrap_pyfunction!(enable_parallelism, m)?)?;
 	// Manifold

@@ -319,7 +319,7 @@ fn trust_region_reaches_max_cut_spectral_bound() {
 	let sphere = Sphere::<f64, B>::new(n);
 	let result = solve(
 		&mut TrustRegion::with_default_config(),
-		&MaxCutSphere::<f64, B>::from_adjacency(w),
+		&MaxCutSphere::<f64, B>::from_adjacency(&w),
 		&sphere,
 		&random_point(&sphere, 24),
 		&stopping(200, 1e-10),

@@ -19,7 +19,7 @@ fn rounding_allowance<T: Scalar + Float>(cost: T) -> T {
 
 /// Result of a line search.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct LineSearchOutcome<T> {
+pub struct LineSearchOutcome<T> {
 	/// Accepted (or last tried) step length α.
 	pub alpha: T,
 	/// φ(α).
@@ -33,7 +33,7 @@ pub(crate) struct LineSearchOutcome<T> {
 /// Armijo backtracking: α ← ρα from `initial` until
 /// φ(α) ≤ φ(0) + c₁αφ'(0) + ε_f.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Armijo<T> {
+pub struct Armijo<T> {
 	/// Sufficient decrease constant c₁ ∈ (0, 1).
 	pub sufficient_decrease: T,
 	/// Contraction factor ρ ∈ (0, 1).
@@ -46,7 +46,10 @@ impl<T: Scalar + Float> Armijo<T> {
 	/// Searches along `direction` from `point`, where `cost` = φ(0) and
 	/// `slope` = φ'(0) < 0. On return, `step` = α·direction and
 	/// `trial` = R_x(α·direction) for the returned α.
-	#[allow(clippy::too_many_arguments)]
+	#[expect(
+		clippy::too_many_arguments,
+		reason = "buffers are passed in, so that the hot path does not allocate"
+	)]
 	pub fn search<M, P>(
 		&self,
 		manifold: &M,
@@ -89,7 +92,7 @@ impl<T: Scalar + Float> Armijo<T> {
 				outcome.accepted = true;
 				return outcome;
 			}
-			alpha = alpha * self.contraction;
+			alpha *= self.contraction;
 			manifold.scale_tangent(self.contraction, step);
 		}
 		// `step` was contracted once more than the last trial: undo it so that
@@ -111,7 +114,7 @@ impl<T: Scalar + Float> Armijo<T> {
 /// The curvature condition is what makes the quasi-Newton pairs (s, y)
 /// satisfy ⟨s, y⟩ > 0 when the transport is isometric.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct StrongWolfe<T> {
+pub struct StrongWolfe<T> {
 	/// Sufficient decrease constant c₁ ∈ (0, c₂).
 	pub sufficient_decrease: T,
 	/// Curvature constant c₂ ∈ (c₁, 1).
@@ -136,7 +139,7 @@ fn cubic_minimizer<T: Scalar + Float>(a: Sample<T>, b: Sample<T>) -> Option<T> {
 	let three = <T as Scalar>::from_f64(3.0);
 	let two = <T as Scalar>::from_f64(2.0);
 	let d1 = a.slope + b.slope - three * (a.value - b.value) / (a.alpha - b.alpha);
-	let disc = d1 * d1 - a.slope * b.slope;
+	let disc = d1.powi(2) - a.slope * b.slope;
 	if disc < T::zero() {
 		return None;
 	}
@@ -148,7 +151,10 @@ fn cubic_minimizer<T: Scalar + Float>(a: Sample<T>, b: Sample<T>) -> Option<T> {
 
 /// Evaluates φ(α) and φ'(α), leaving step = α·d, trial = R_x(αd) and
 /// trial_gradient = grad f(trial).
-#[allow(clippy::too_many_arguments)]
+#[expect(
+	clippy::too_many_arguments,
+	reason = "buffers are passed in, so that the hot path does not allocate"
+)]
 fn sample<T, M, P>(
 	manifold: &M,
 	problem: &P,
@@ -184,7 +190,14 @@ impl<T: Scalar + Float> StrongWolfe<T> {
 	/// `slope` = φ'(0) < 0. When the outcome is accepted, `trial` =
 	/// R_x(α·direction), `trial_gradient` = grad f(trial) and `step` =
 	/// α·direction; `transported` is scratch.
-	#[allow(clippy::too_many_arguments)]
+	#[expect(
+		clippy::too_many_arguments,
+		reason = "buffers are passed in, so that the hot path does not allocate"
+	)]
+	#[expect(
+		clippy::too_many_lines,
+		reason = "the iteration follows the reference algorithm step by step"
+	)]
 	pub fn search<M, P>(
 		&self,
 		manifold: &M,

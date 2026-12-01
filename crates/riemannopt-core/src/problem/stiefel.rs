@@ -19,15 +19,23 @@ use crate::{
 //  Orthogonal Procrustes
 // ════════════════════════════════════════════════════════════════════════════
 
+/// Orthogonal Procrustes problem
+///
+/// ```text
+/// min_{X ∈ St(n, p)}  ½ ‖AX − B‖²_F,
+/// ```
+///
+/// for A of shape m×n and B of shape m×p, computed from AᵀA and AᵀB.
 #[derive(Debug, Clone)]
 pub struct OrthogonalProcrustes<T: Scalar, B: LinAlgBackend<T>> {
-	pub a: B::Matrix,
-	pub b: B::Matrix,
+	a: B::Matrix,
+	b: B::Matrix,
 	ata: B::Matrix,
 	atb: B::Matrix,
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> OrthogonalProcrustes<T, B> {
+	/// Creates the problem for A (m×n) and B (m×p).
 	pub fn new(a: B::Matrix, b: B::Matrix) -> Self {
 		debug_assert_eq!(
 			a.nrows(),
@@ -40,8 +48,19 @@ impl<T: Scalar, B: LinAlgBackend<T>> OrthogonalProcrustes<T, B> {
 		atb.gemm_at(T::one(), a.as_view(), b.as_view(), T::zero());
 		Self { a, b, ata, atb }
 	}
+
+	/// The matrix A (m×n).
+	pub const fn a(&self) -> &B::Matrix {
+		&self.a
+	}
+
+	/// The matrix B (m×p).
+	pub const fn b(&self) -> &B::Matrix {
+		&self.b
+	}
 }
 
+/// Workspace of [`OrthogonalProcrustes`].
 pub struct ProcrustesWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	egrad: B::Matrix,
 	ehvp: B::Matrix,
@@ -183,15 +202,26 @@ impl ICAContrast {
 	}
 }
 
+/// ICA with orthonormal demixing vectors (FastICA's objective, Hyvärinen
+/// 1999):
+///
+/// ```text
+/// min_{W ∈ St(n, p)}  −(1/m) Σ_k Σ_j G(w_kᵀ x_j)
+/// ```
+///
+/// for whitened data X = [x_1 … x_m] and a contrast G.
 #[derive(Debug, Clone)]
 pub struct OrthogonalICA<T: Scalar, B: LinAlgBackend<T>> {
-	pub data: B::Matrix,
+	data: B::Matrix,
+	/// The contrast G.
 	pub contrast: ICAContrast,
 	inv_m: T,
 	_phantom: PhantomData<B>,
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> OrthogonalICA<T, B> {
+	/// Creates the problem for whitened samples, the columns of `data`
+	/// (n×m).
 	pub fn new(data: B::Matrix, contrast: ICAContrast) -> Self {
 		let m = data.ncols();
 		Self {
@@ -201,8 +231,14 @@ impl<T: Scalar, B: LinAlgBackend<T>> OrthogonalICA<T, B> {
 			_phantom: PhantomData,
 		}
 	}
+
+	/// The whitened samples X (n×m), one per column.
+	pub const fn data(&self) -> &B::Matrix {
+		&self.data
+	}
 }
 
+/// Workspace of [`OrthogonalICA`].
 pub struct ICAWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	wtx: B::Matrix,
 	egrad: B::Matrix,
@@ -317,14 +353,26 @@ impl<T: Scalar, B: LinAlgBackend<T>> OrthogonalICA<T, B> {
 //  Ordered Brockett Cost
 // ════════════════════════════════════════════════════════════════════════════
 
+/// Brockett cost with distinct weights
+///
+/// ```text
+/// min_{X ∈ St(n, p)}  −tr(XᵀAX N) = −Σ_k w_k x_kᵀ A x_k,   N = diag(w),
+/// ```
+///
+/// for a symmetric A and weights w₁ > … > w_p > 0: unlike the Grassmann
+/// Brockett cost, its minimisers are the dominant eigenvectors themselves,
+/// in order (Brockett, 1991).
 #[derive(Debug, Clone)]
 pub struct OrderedBrockett<T: Scalar, B: LinAlgBackend<T>> {
+	/// The symmetric matrix A.
 	pub a: B::Matrix,
+	/// The weights w, decreasing and positive.
 	pub weights: B::Vector,
 	_phantom: PhantomData<B>,
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> OrderedBrockett<T, B> {
+	/// Creates the problem for a symmetric `a` and decreasing positive weights.
 	pub fn new(a: B::Matrix, weights: B::Vector) -> Self {
 		debug_assert_eq!(a.nrows(), a.ncols(), "A must be square");
 		Self {
@@ -334,12 +382,14 @@ impl<T: Scalar, B: LinAlgBackend<T>> OrderedBrockett<T, B> {
 		}
 	}
 
+	/// Creates the problem with the weights (p, p − 1, …, 1).
 	pub fn with_default_weights(a: B::Matrix, p: usize) -> Self {
 		let weights = B::Vector::from_fn(p, |i| <T as RealScalar>::from_usize(p - i));
 		Self::new(a, weights)
 	}
 }
 
+/// Workspace of [`OrderedBrockett`].
 pub struct OrderedBrockettWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	ax: B::Matrix,
 	egrad: B::Matrix,

@@ -5,6 +5,12 @@
 //!
 //! View types use nalgebra's native `DVectorView` and `DMatrixView`.
 
+#![allow(
+	clippy::use_self,
+	reason = "nalgebra's inherent methods are called by explicit paths: as `Self::name` they \
+	          would read as, and become if nalgebra renamed them, recursive calls"
+)]
+
 use nalgebra::{DMatrix, DMatrixView, DVector, DVectorView, RealField, Scalar as NalgebraScalar};
 use num_traits::Float;
 
@@ -17,7 +23,7 @@ use super::traits::{
 //  Backend marker type
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// The nalgebra linear algebra backend (default).
+/// The nalgebra linear algebra backend.
 #[derive(Debug, Clone, Copy)]
 pub struct NalgebraBackend;
 
@@ -35,7 +41,7 @@ impl LinAlgBackend<f64> for NalgebraBackend {
 //  VectorView for DVectorView<'_, T>  (borrowed view)
 // ═══════════════════════════════════════════════════════════════════════════
 
-impl<'v, T> VectorView<T> for DVectorView<'v, T>
+impl<T> VectorView<T> for DVectorView<'_, T>
 where
 	T: RealScalar + NalgebraScalar + RealField,
 {
@@ -230,7 +236,7 @@ where
 //  MatrixView for DMatrixView<'_, T>  (borrowed view)
 // ═══════════════════════════════════════════════════════════════════════════
 
-impl<'v, T> MatrixView<T> for DMatrixView<'v, T>
+impl<T> MatrixView<T> for DMatrixView<'_, T>
 where
 	T: RealScalar + NalgebraScalar + RealField,
 {
@@ -382,7 +388,7 @@ where
 	// ── View accessors ───────────────────────────────────────────────
 
 	#[inline]
-	fn view_from_column_slice<'a>(nrows: usize, ncols: usize, data: &'a [T]) -> Self::View<'a> {
+	fn view_from_column_slice(nrows: usize, ncols: usize, data: &[T]) -> Self::View<'_> {
 		DMatrixView::from_slice(data, nrows, ncols)
 	}
 
@@ -627,36 +633,29 @@ where
 
 	#[inline]
 	fn cholesky(&self, l: &mut Self) -> bool {
-		match nalgebra::linalg::Cholesky::new(self.clone()) {
-			Some(chol) => {
-				l.copy_from(&chol.l());
-				true
-			}
-			None => false,
-		}
+		let Some(chol) = nalgebra::linalg::Cholesky::new(self.clone()) else {
+			return false;
+		};
+		l.copy_from(&chol.l());
+		true
 	}
 
 	#[inline]
 	fn inverse(&self, result: &mut Self) -> bool {
-		match self.clone().try_inverse() {
-			Some(inv) => {
-				result.copy_from(&inv);
-				true
-			}
-			None => false,
-		}
+		let Some(inv) = self.clone().try_inverse() else {
+			return false;
+		};
+		result.copy_from(&inv);
+		true
 	}
 
 	#[inline]
 	fn cholesky_solve(&self, rhs: &Self, result: &mut Self) -> bool {
-		match nalgebra::linalg::Cholesky::new(self.clone()) {
-			Some(chol) => {
-				let sol = chol.solve(rhs);
-				result.copy_from(&sol);
-				true
-			}
-			None => false,
-		}
+		let Some(chol) = nalgebra::linalg::Cholesky::new(self.clone()) else {
+			return false;
+		};
+		result.copy_from(&chol.solve(rhs));
+		true
 	}
 }
 
@@ -806,8 +805,8 @@ mod tests {
 		let mut r = DMatrix::<f64>::zeros(2, 2);
 		let (bs, k) = <DMatrix<f64> as DecompositionOps<f64>>::qr_h_factor_shape(3, 2);
 		let mut h = DMatrix::<f64>::zeros(bs, k);
-		let mut scratch = <DMatrix<f64> as DecompositionOps<f64>>::create_qr_scratch(3, 2);
-		DecompositionOps::qr(&mut m, &mut q, &mut r, &mut h, &mut scratch);
+		<DMatrix<f64> as DecompositionOps<f64>>::create_qr_scratch(3, 2);
+		DecompositionOps::qr(&mut m, &mut q, &mut r, &mut h, &mut ());
 		let reconstructed = MatrixOps::mat_mul(&q, &r);
 		for i in 0..3 {
 			for j in 0..2 {

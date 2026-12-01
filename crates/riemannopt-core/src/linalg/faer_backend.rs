@@ -24,7 +24,7 @@ use super::traits::{
 use faer::dyn_stack::{MemBuffer, MemStack, StackReq};
 use faer::linalg::householder;
 use faer::linalg::qr::no_pivoting::factor;
-use faer::reborrow::*;
+use faer::reborrow::ReborrowMut;
 
 use super::parallel_policy;
 // ═══════════════════════════════════════════════════════════════════════════
@@ -194,6 +194,10 @@ macro_rules! impl_faer_vector_ops {
 			}
 
 			#[inline]
+			#[expect(
+				clippy::float_cmp,
+				reason = "β = 0 and β = 1 are exact flags of the BLAS convention"
+			)]
 			fn axpy(&mut self, alpha: $t, x: &Self, beta: $t) {
 				if beta == 0.0 {
 					faer::zip!(self.as_mut(), x.as_ref()).for_each(|faer::unzip!(s, x)| {
@@ -291,13 +295,12 @@ fn frobenius_dot<T: faer::traits::RealField>(a: MatRef<'_, T>, b: MatRef<'_, T>)
 	debug_assert_eq!((a.nrows(), a.ncols()), (b.nrows(), b.ncols()));
 	let mut sum = T::zero_impl();
 	for j in 0..a.ncols() {
-		sum = sum
-			+ faer::linalg::matmul::dot::inner_prod(
-				a.col(j).transpose(),
-				Conj::No,
-				b.col(j),
-				Conj::No,
-			);
+		sum += faer::linalg::matmul::dot::inner_prod(
+			a.col(j).transpose(),
+			Conj::No,
+			b.col(j),
+			Conj::No,
+		);
 	}
 	sum
 }
@@ -472,11 +475,7 @@ macro_rules! impl_faer_matrix_ops {
 			// ── View accessors (zero-alloc) ──────────────────────────
 
 			#[inline]
-			fn view_from_column_slice<'a>(
-				nrows: usize,
-				ncols: usize,
-				data: &'a [$t],
-			) -> Self::View<'a> {
+			fn view_from_column_slice(nrows: usize, ncols: usize, data: &[$t]) -> Self::View<'_> {
 				faer::MatRef::from_column_major_slice(data, nrows, ncols)
 			}
 
@@ -606,6 +605,10 @@ macro_rules! impl_faer_matrix_ops {
 			// ── In-place element-wise ────────────────────────────────
 
 			#[inline]
+			#[expect(
+				clippy::float_cmp,
+				reason = "β = 0 and β = 1 are exact flags of the BLAS convention"
+			)]
 			fn mat_axpy(&mut self, alpha: $t, x: &Self, beta: $t) {
 				if beta == 0.0 {
 					faer::zip!(self.as_mut(), x.as_ref()).for_each(|faer::unzip!(s, x)| {
@@ -625,6 +628,10 @@ macro_rules! impl_faer_matrix_ops {
 			// ── In-place Matrix-Vector ───────────────────────────────
 
 			#[inline]
+			#[expect(
+				clippy::float_cmp,
+				reason = "β = 0 and β = 1 are exact flags of the BLAS convention"
+			)]
 			fn mat_vec_axpy(&self, alpha: $t, x: &Self::Col, beta: $t, y: &mut Self::Col) {
 				let accum = if beta == 0.0 {
 					faer::Accum::Replace
@@ -645,6 +652,10 @@ macro_rules! impl_faer_matrix_ops {
 			}
 
 			#[inline]
+			#[expect(
+				clippy::float_cmp,
+				reason = "β = 0 and β = 1 are exact flags of the BLAS convention"
+			)]
 			fn mat_t_vec_axpy(&self, alpha: $t, x: &Self::Col, beta: $t, y: &mut Self::Col) {
 				let accum = if beta == 0.0 {
 					faer::Accum::Replace
@@ -722,6 +733,10 @@ macro_rules! impl_faer_matrix_ops {
 			// ── GEMM (view operands) ─────────────────────────────────
 
 			#[inline]
+			#[expect(
+				clippy::float_cmp,
+				reason = "β = 0 and β = 1 are exact flags of the BLAS convention"
+			)]
 			fn gemm(&mut self, alpha: $t, a: Self::View<'_>, b: Self::View<'_>, beta: $t) {
 				let par = parallel_policy::gemm(self.nrows(), self.ncols(), a.ncols());
 				if beta == 0.0 {
@@ -742,6 +757,10 @@ macro_rules! impl_faer_matrix_ops {
 			}
 
 			#[inline]
+			#[expect(
+				clippy::float_cmp,
+				reason = "β = 0 and β = 1 are exact flags of the BLAS convention"
+			)]
 			fn gemm_at(&mut self, alpha: $t, a: Self::View<'_>, b: Self::View<'_>, beta: $t) {
 				let at = a.transpose();
 				let par = parallel_policy::gemm(self.nrows(), self.ncols(), a.nrows());
@@ -777,6 +796,10 @@ macro_rules! impl_faer_matrix_ops {
 			}
 
 			#[inline]
+			#[expect(
+				clippy::float_cmp,
+				reason = "β = 0 and β = 1 are exact flags of the BLAS convention"
+			)]
 			fn gemm_bt(&mut self, alpha: $t, a: Self::View<'_>, b: Self::View<'_>, beta: $t) {
 				let bt = b.transpose();
 				let par = parallel_policy::gemm(self.nrows(), self.ncols(), a.ncols());

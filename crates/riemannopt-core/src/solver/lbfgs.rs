@@ -71,7 +71,7 @@ impl<T: Scalar> LBFGSConfig<T> {
 
 	/// Sets the memory size m.
 	#[must_use]
-	pub fn with_memory_size(mut self, size: usize) -> Self {
+	pub const fn with_memory_size(mut self, size: usize) -> Self {
 		self.memory_size = size;
 		self
 	}
@@ -79,7 +79,7 @@ impl<T: Scalar> LBFGSConfig<T> {
 	/// Sets the cautious-update threshold θ (0 keeps every pair with
 	/// ⟨s, y⟩ > 0).
 	#[must_use]
-	pub fn with_cautious_threshold(mut self, threshold: T) -> Self {
+	pub const fn with_cautious_threshold(mut self, threshold: T) -> Self {
 		self.cautious_threshold = threshold;
 		self
 	}
@@ -93,7 +93,7 @@ pub struct LBFGS<T: Scalar> {
 
 impl<T: Scalar> LBFGS<T> {
 	/// Creates the solver.
-	pub fn new(config: LBFGSConfig<T>) -> Self {
+	pub const fn new(config: LBFGSConfig<T>) -> Self {
 		Self { config }
 	}
 
@@ -115,17 +115,17 @@ struct Memory<TV, T> {
 }
 
 impl<TV, T: Copy> Memory<TV, T> {
-	fn capacity(&self) -> usize {
+	const fn capacity(&self) -> usize {
 		self.s.len()
 	}
 
 	/// Physical index of the i-th oldest pair.
-	fn index(&self, i: usize) -> usize {
+	const fn index(&self, i: usize) -> usize {
 		(self.start + i) % self.capacity()
 	}
 
 	/// Slot that receives the next pair (overwriting the oldest when full).
-	fn next_slot(&mut self) -> usize {
+	const fn next_slot(&mut self) -> usize {
 		if self.len < self.capacity() {
 			self.len += 1;
 			self.index(self.len - 1)
@@ -170,10 +170,14 @@ impl<T: Scalar + Float> LBFGS<T> {
 }
 
 impl<T: Scalar + Float> Solver<T> for LBFGS<T> {
-	fn name(&self) -> &str {
+	fn name(&self) -> &'static str {
 		"Riemannian L-BFGS"
 	}
 
+	#[expect(
+		clippy::too_many_lines,
+		reason = "the iteration follows the reference algorithm step by step"
+	)]
 	fn solve<M, P, Pre>(
 		&mut self,
 		problem: &P,

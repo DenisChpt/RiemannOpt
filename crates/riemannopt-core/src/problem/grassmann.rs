@@ -23,11 +23,13 @@ use crate::{
 /// f(Y) = −tr(YᵀAY)
 #[derive(Debug, Clone)]
 pub struct BrockettCost<T: Scalar, B: LinAlgBackend<T>> {
+	/// The symmetric matrix A.
 	pub a: B::Matrix,
 	_phantom: PhantomData<B>,
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> BrockettCost<T, B> {
+	/// Creates the cost for a symmetric `a`.
 	pub fn new(a: B::Matrix) -> Self {
 		debug_assert_eq!(a.nrows(), a.ncols(), "A must be square");
 		Self {
@@ -37,6 +39,7 @@ impl<T: Scalar, B: LinAlgBackend<T>> BrockettCost<T, B> {
 	}
 }
 
+/// Workspace of [`BrockettCost`].
 pub struct BrockettWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	ay: B::Matrix,
 	egrad: B::Matrix,
@@ -145,13 +148,17 @@ where
 /// f(Y) = ½ ‖D − YYᵀD‖² + μ Σ ψ_δ(R_{ij})
 #[derive(Debug, Clone)]
 pub struct RobustPCA<T: Scalar, B: LinAlgBackend<T>> {
+	/// The data D (n×m), one sample per column.
 	pub data: B::Matrix,
+	/// Weight μ ≥ 0 of the robust penalty.
 	pub mu: T,
+	/// Threshold δ > 0 of the Huber function ψ_δ.
 	pub huber_delta: T,
 	_phantom: PhantomData<B>,
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> RobustPCA<T, B> {
+	/// Creates the problem for data D, μ ≥ 0 and δ > 0.
 	pub fn new(data: B::Matrix, mu: T, huber_delta: T) -> Self {
 		debug_assert!(mu >= T::zero());
 		debug_assert!(huber_delta > T::zero());
@@ -163,11 +170,13 @@ impl<T: Scalar, B: LinAlgBackend<T>> RobustPCA<T, B> {
 		}
 	}
 
+	/// Plain PCA, μ = 0: the dominant p-dimensional subspace of DDᵀ.
 	pub fn pca(data: B::Matrix) -> Self {
 		Self::new(data, T::zero(), T::one())
 	}
 }
 
+/// Workspace of [`RobustPCA`].
 pub struct RobustPCAWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	ytd: B::Matrix,
 	yytd: B::Matrix,

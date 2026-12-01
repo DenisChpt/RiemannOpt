@@ -8,6 +8,7 @@
 //! - Zero-alloc verification (2nd iteration should be as fast as 1st)
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use rand::RngExt;
 
 use riemannopt_core::linalg::{FaerBackend, LinAlgBackend, MatrixOps};
 use riemannopt_core::manifold::{Euclidean, Manifold, Sphere};
@@ -118,9 +119,8 @@ fn bench_rayleigh_autodiff_vs_analytical(c: &mut Criterion) {
 
 		// AutoDiff
 		{
-			let a_clone = a.clone();
 			let ad_problem = AutoDiffProblem::<f64, B, _>::new(move |s, xv| {
-				let am = s.constant_matrix(&a_clone);
+				let am = s.constant_matrix(&a);
 				s.quad_form(xv, am)
 			});
 			let mut ws = ad_problem.create_workspace(&sphere, &point);
@@ -141,7 +141,6 @@ fn bench_ridge_autodiff_vs_analytical(c: &mut Criterion) {
 	let mut group = c.benchmark_group("ridge_ad_vs_analytical");
 	for &(m, n) in &[(100, 10), (500, 50)] {
 		let label = format!("{m}x{n}");
-		use rand::RngExt;
 		let mut rng = rand::rng();
 		let x_data = Mat64::from_fn(m, n, |_, _| rng.random_range(-1.0..1.0));
 		let y = Vec64::from_fn(m, |_| rng.random_range(-1.0..1.0));
@@ -167,12 +166,10 @@ fn bench_ridge_autodiff_vs_analytical(c: &mut Criterion) {
 
 		// AutoDiff
 		{
-			let x_cl = x_data.clone();
-			let y_cl = y.clone();
 			let m_f = m;
 			let ad_problem = AutoDiffProblem::<f64, B, _>::new(move |s, wv| {
-				let xm = s.constant_matrix(&x_cl);
-				let yv = s.constant_vector(&y_cl);
+				let xm = s.constant_matrix(&x_data);
+				let yv = s.constant_vector(&y);
 				let pred = s.mat_vec(xm, wv);
 				let residual = s.sub_v(pred, yv);
 				let mse = s.dot(residual, residual);

@@ -372,7 +372,7 @@ fn backward_dot_v() {
 fn backward_norm_v() {
 	let x = random_vector(5);
 	let norm_x = x.norm();
-	let (_, grad) = eval_grad(|s, xv| s.norm_v(xv), &x);
+	let (_, grad) = eval_grad(riemannopt_autodiff::AdSession::norm_v, &x);
 	// d/dx ||x|| = x / ||x||
 	for i in 0..5 {
 		assert_relative_eq!(
@@ -386,7 +386,7 @@ fn backward_norm_v() {
 #[test]
 fn backward_norm_sq_v() {
 	let x = random_vector(5);
-	let (_, grad) = eval_grad(|s, xv| s.norm_sq_v(xv), &x);
+	let (_, grad) = eval_grad(riemannopt_autodiff::AdSession::norm_sq_v, &x);
 	for i in 0..5 {
 		assert_relative_eq!(
 			VectorView::get(&grad, i),
@@ -399,7 +399,7 @@ fn backward_norm_sq_v() {
 #[test]
 fn backward_sum_v() {
 	let x = random_vector(7);
-	let (_, grad) = eval_grad(|s, xv| s.sum_v(xv), &x);
+	let (_, grad) = eval_grad(riemannopt_autodiff::AdSession::sum_v, &x);
 	for i in 0..7 {
 		assert_relative_eq!(VectorView::get(&grad, i), 1.0, epsilon = 1e-10);
 	}
@@ -843,10 +843,7 @@ fn autodiff_mat_problem_procrustes() {
 		s.mul_s(half, nsq)
 	});
 
-	let hand_problem = riemannopt_core::problem::stiefel::OrthogonalProcrustes::<f64, B>::new(
-		a.clone(),
-		b.clone(),
-	);
+	let hand_problem = riemannopt_core::problem::stiefel::OrthogonalProcrustes::<f64, B>::new(a, b);
 
 	let stiefel = Stiefel::<f64, B>::new(n, p);
 	let mut point = stiefel.allocate_point();
@@ -894,7 +891,7 @@ fn autodiff_mat_problem_brockett_grassmann() {
 		s.neg_s(tr) // -tr(Y^T A Y)
 	});
 
-	let hand_problem = riemannopt_core::problem::grassmann::BrockettCost::<f64, B>::new(a.clone());
+	let hand_problem = riemannopt_core::problem::grassmann::BrockettCost::<f64, B>::new(a);
 
 	let grassmann = Grassmann::<f64, B>::new(n, p);
 	let mut point = grassmann.allocate_point();
@@ -950,7 +947,7 @@ fn solver_sgd_sphere_rayleigh() {
 	let a = random_spd_matrix(n);
 	let sphere = Sphere::<f64, B>::new(n);
 
-	let a_cl = a.clone();
+	let a_cl = a;
 	let ad_problem = AutoDiffProblem::<f64, B, _>::new(move |s, xv| {
 		let am = s.constant_matrix(&a_cl);
 		s.quad_form(xv, am)

@@ -115,7 +115,7 @@ impl<T: Scalar, M: Manifold<T>> JacobiPreconditioner<T, M> {
 
 	/// Sets the lower bound applied to every diagonal entry.
 	#[must_use]
-	pub fn with_floor(mut self, floor: T) -> Self {
+	pub const fn with_floor(mut self, floor: T) -> Self {
 		self.floor = floor;
 		self
 	}

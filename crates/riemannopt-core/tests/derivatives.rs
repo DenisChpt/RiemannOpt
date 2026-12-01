@@ -85,10 +85,10 @@ fn check_hessian<M: Manifold<f64>, P: Problem<f64, M>>(
 		m.name()
 	);
 
-	let err = match transport {
-		None => hessian_error(p, m, x, &u),
-		Some(t) => hessian_error_with(p, m, x, &u, t),
-	};
+	let err = transport.map_or_else(
+		|| hessian_error(p, m, x, &u),
+		|t| hessian_error_with(p, m, x, &u, t),
+	);
 	assert!(
 		err < 1e-6,
 		"{} on {}: Hessian relative error {err:e}",
@@ -219,7 +219,7 @@ fn quadratic_cost_on_sphere() {
 fn max_cut_sphere() {
 	check_problem(
 		&Sphere::<f64, B>::new(6),
-		|rng| MaxCutSphere::<f64, B>::from_adjacency(random_spd(rng, 6)),
+		|rng| MaxCutSphere::<f64, B>::from_adjacency(&random_spd(rng, 6)),
 		true,
 	);
 }

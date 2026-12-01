@@ -6,6 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 documentation = "https://docs.rs/riemannopt-core"
 description = "Core traits and types for Riemannian optimization"
 
@@ -41,3 +43,6 @@ required-features = ["faer-backend"]
 name = "solver_bench"
 harness = false
 required-features = ["faer-backend"]
+
+[lints]
+workspace = true

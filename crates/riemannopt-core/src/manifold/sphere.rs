@@ -13,7 +13,7 @@
 //! | Logarithm | Log_x(y) = θ/sin θ · (y − (xᵀy) x), θ = d(x, y) |
 //! | Parallel transport (along the geodesic) | Γ_{x→y}(v) = v − (yᵀv)/(1 + xᵀy) · (x + y) |
 //! | Distance | d(x, y) = 2·atan2(‖x − y‖, ‖x + y‖) |
-//! | Hessian | Hess f(x)[ξ] = P_x(∇²f(x)[ξ]) − (xᵀ∇f(x)) ξ |
+//! | Hessian | Hess f(x)\[ξ\] = P_x(∇²f(x)\[ξ\]) − (xᵀ∇f(x)) ξ |
 //!
 //! The distance uses `atan2` rather than `arccos(xᵀy)`, whose derivative is
 //! unbounded at 0 and π, so that it stays accurate for close and for nearly
@@ -112,7 +112,7 @@ where
 		result.scale_mut(scale);
 	}
 
-	/// Geodesic distance d(x, y) = 2·atan2(‖x − y‖, ‖x + y‖) ∈ [0, π].
+	/// Geodesic distance d(x, y) = 2·atan2(‖x − y‖, ‖x + y‖) ∈ \[0, π\].
 	///
 	/// ‖x ∓ y‖² = 2(1 ∓ xᵀy) for unit vectors, so a single dot product suffices.
 	pub fn geodesic_distance(&self, x: &B::Vector, y: &B::Vector) -> T {
@@ -136,7 +136,7 @@ where
 	#[inline]
 	fn create_workspace(&self, _proto_point: &Self::Point) -> Self::Workspace {}
 
-	fn name(&self) -> &str {
+	fn name(&self) -> &'static str {
 		"Sphere"
 	}
 
@@ -248,7 +248,7 @@ where
 		self.project_tangent(point, euclidean_grad, result, ws);
 	}
 
-	/// Hess f(x)[ξ] = P_x(∇²f(x)[ξ]) − (xᵀ∇f(x)) ξ: the second term is the
+	/// Hess f(x)\[ξ\] = P_x(∇²f(x)\[ξ\]) − (xᵀ∇f(x)) ξ: the second term is the
 	/// Weingarten map of the sphere applied to the normal part of ∇f.
 	#[inline]
 	fn euclidean_to_riemannian_hessian(

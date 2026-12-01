@@ -1,6 +1,6 @@
 //! Optimization problems on the fixed-rank manifold M_k(m, n).
 //!
-//! Both problems express their Euclidean gradient G and Hessian ∇²f[Z]
+//! Both problems express their Euclidean gradient G and Hessian ∇²f\[Z\]
 //! through their products with the factors of the current point, which
 //! [`FixedRank::project_from_products`] and
 //! [`FixedRank::hessian_from_products`] turn into Riemannian quantities.
@@ -48,8 +48,8 @@ pub struct MatrixCompletion<T: Scalar, B: LinAlgBackend<T>> {
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> MatrixCompletion<T, B> {
-	/// Creates the problem from the observed entries (rows[t], cols[t]) =
-	/// values[t].
+	/// Creates the problem from the observed entries (rows\[t\], cols\[t\]) =
+	/// values\[t\].
 	///
 	/// # Panics
 	///
@@ -67,7 +67,7 @@ impl<T: Scalar, B: LinAlgBackend<T>> MatrixCompletion<T, B> {
 		}
 	}
 
-	/// Σ_l a[i,l] b[j,l], the (i, j) entry of a·bᵀ.
+	/// Σ_l a\[i,l\] b\[j,l\], the (i, j) entry of a·bᵀ.
 	#[inline]
 	fn row_dot(a: &B::Matrix, i: usize, b: &B::Matrix, j: usize) -> T {
 		(0..a.ncols()).fold(T::zero(), |acc, l| acc + a.get(i, l) * b.get(j, l))
