@@ -19,7 +19,7 @@ use faer::linalg::solvers::{DenseSolveCore, Solve};
 use faer::{Col, ColRef, Conj, Mat, MatRef, Side};
 
 use super::traits::{
-	AsElementWise, DecompositionOps, LinAlgBackend, MatrixOps, MatrixView, VectorOps, VectorView,
+	DecompositionOps, ElementWise, LinAlgBackend, MatrixOps, MatrixView, VectorOps, VectorView,
 };
 use faer::dyn_stack::{MemBuffer, MemStack, StackReq};
 use faer::linalg::householder;
@@ -282,6 +282,26 @@ macro_rules! impl_faer_vector_ops {
 impl_faer_vector_ops!(f32);
 impl_faer_vector_ops!(f64);
 
+/// ⟨A, B⟩_F as a sum of SIMD column inner products.
+///
+/// A scalar `zip!` accumulation cannot be vectorised (floating-point addition
+/// is not associative), whereas `inner_prod` uses several SIMD accumulators.
+#[inline]
+fn frobenius_dot<T: faer::traits::RealField>(a: MatRef<'_, T>, b: MatRef<'_, T>) -> T {
+	debug_assert_eq!((a.nrows(), a.ncols()), (b.nrows(), b.ncols()));
+	let mut sum = T::zero_impl();
+	for j in 0..a.ncols() {
+		sum = sum
+			+ faer::linalg::matmul::dot::inner_prod(
+				a.col(j).transpose(),
+				Conj::No,
+				b.col(j),
+				Conj::No,
+			);
+	}
+	sum
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 //  MatrixView for faer::MatRef<'_, T>  (borrowed view)
 // ═══════════════════════════════════════════════════════════════════════════
@@ -336,11 +356,7 @@ macro_rules! impl_faer_matrix_view_for_matref {
 
 			#[inline]
 			fn frobenius_dot(&self, other: &Self) -> $t {
-				let mut sum: $t = 0.0;
-				faer::zip!(self, other).for_each(|faer::unzip!(a, b)| {
-					sum += *a * *b;
-				});
-				sum
+				frobenius_dot(*self, *other)
 			}
 		}
 	};
@@ -403,11 +419,7 @@ macro_rules! impl_faer_matrix_view_for_mat {
 
 			#[inline]
 			fn frobenius_dot(&self, other: &Self) -> $t {
-				let mut sum: $t = 0.0;
-				faer::zip!(self, other).for_each(|faer::unzip!(a, b)| {
-					sum += *a * *b;
-				});
-				sum
+				frobenius_dot(self.as_ref(), other.as_ref())
 			}
 		}
 	};
@@ -522,48 +534,6 @@ macro_rules! impl_faer_matrix_ops {
 				self.as_mut()
 					.subrows_mut(start, src.nrows())
 					.copy_from(src.as_ref());
-			}
-
-			#[inline]
-			fn as_slice(&self) -> &[$t] {
-				let ptr = self.as_ptr();
-				let nrows = (*self).nrows();
-				let ncols = (*self).ncols();
-				let stride = self.col_stride();
-				if ncols <= 1 || stride == nrows as isize {
-					let len = if ncols == 0 {
-						0
-					} else {
-						stride as usize * (ncols - 1) + nrows
-					};
-					unsafe { std::slice::from_raw_parts(ptr, len) }
-				} else {
-					panic!(
-						"faer::Mat as_slice: non-contiguous layout \
-						 (col_stride={stride} != nrows={nrows})"
-					);
-				}
-			}
-
-			#[inline]
-			fn as_mut_slice(&mut self) -> &mut [$t] {
-				let ptr = self.as_ptr_mut();
-				let nrows = (*self).nrows();
-				let ncols = (*self).ncols();
-				let stride = self.col_stride();
-				if ncols <= 1 || stride == nrows as isize {
-					let len = if ncols == 0 {
-						0
-					} else {
-						stride as usize * (ncols - 1) + nrows
-					};
-					unsafe { std::slice::from_raw_parts_mut(ptr, len) }
-				} else {
-					panic!(
-						"faer::Mat as_mut_slice: non-contiguous layout \
-						 (col_stride={stride} != nrows={nrows})"
-					);
-				}
 			}
 
 			#[inline]
@@ -979,21 +949,11 @@ macro_rules! impl_faer_decomposition_ops {
 			// ── Inverse ──────────────────────────────────────────────
 			#[inline]
 			fn inverse(&self, result: &mut Self) -> bool {
-				let n = self.nrows();
-				if n != self.ncols() {
-					return false;
-				}
-				*result = Mat::identity(n, n);
-				match self.llt(Side::Lower) {
-					Ok(llt) => {
-						llt.solve_in_place(result.as_mut());
-						true
-					}
-					Err(_) => {
-						*result = self.partial_piv_lu().inverse();
-						true
-					}
-				}
+				debug_assert_eq!(self.nrows(), self.ncols());
+				result.as_mut().copy_from(self.partial_piv_lu().inverse());
+				// LU with partial pivoting does not report singularity: a zero
+				// pivot shows up as non-finite entries in the inverse.
+				result.as_ref().is_all_finite()
 			}
 
 			// ── Cholesky Solve ───────────────────────────────────────
@@ -1016,59 +976,61 @@ impl_faer_decomposition_ops!(f32);
 impl_faer_decomposition_ops!(f64);
 
 // ═══════════════════════════════════════════════════════════════════════════
-//  AsElementWise for faer types (used by Jacobi preconditioner)
+//  ElementWise for faer types (used by the Jacobi preconditioner)
 // ═══════════════════════════════════════════════════════════════════════════
 
-macro_rules! impl_faer_as_element_wise_col {
+macro_rules! impl_faer_element_wise {
 	($t:ty) => {
-		impl AsElementWise<$t> for Col<$t> {
+		impl ElementWise<$t> for Col<$t> {
 			#[inline]
-			fn ew_as_slice(&self) -> &[$t] {
-				self.as_ref().try_as_col_major().unwrap().as_slice()
+			fn ew_len(&self) -> usize {
+				self.nrows()
 			}
 
-			#[inline]
-			fn ew_as_mut_slice(&mut self) -> &mut [$t] {
-				self.as_mut().try_as_col_major_mut().unwrap().as_slice_mut()
+			fn ew_copy_from_slice(&mut self, data: &[$t]) {
+				assert_eq!(data.len(), self.nrows(), "ElementWise: length mismatch");
+				self.as_mut().copy_from(ColRef::from_slice(data));
 			}
 
 			#[inline]
 			fn ew_div_assign(&mut self, other: &Self) {
-				faer::zip!(self.as_mut(), other.as_ref()).for_each(|faer::unzip!(s, o)| {
-					*s /= *o;
-				});
+				faer::zip!(self.as_mut(), other.as_ref()).for_each(|faer::unzip!(s, o)| *s /= *o);
+			}
+
+			#[inline]
+			fn ew_clamp_min(&mut self, min: $t) {
+				faer::zip!(self.as_mut()).for_each(|faer::unzip!(s)| *s = s.max(min));
+			}
+		}
+
+		impl ElementWise<$t> for Mat<$t> {
+			#[inline]
+			fn ew_len(&self) -> usize {
+				self.nrows() * self.ncols()
+			}
+
+			fn ew_copy_from_slice(&mut self, data: &[$t]) {
+				let (m, n) = (self.nrows(), self.ncols());
+				assert_eq!(data.len(), m * n, "ElementWise: length mismatch");
+				self.as_mut()
+					.copy_from(faer::MatRef::from_column_major_slice(data, m, n));
+			}
+
+			#[inline]
+			fn ew_div_assign(&mut self, other: &Self) {
+				faer::zip!(self.as_mut(), other.as_ref()).for_each(|faer::unzip!(s, o)| *s /= *o);
+			}
+
+			#[inline]
+			fn ew_clamp_min(&mut self, min: $t) {
+				faer::zip!(self.as_mut()).for_each(|faer::unzip!(s)| *s = s.max(min));
 			}
 		}
 	};
 }
 
-macro_rules! impl_faer_as_element_wise_mat {
-	($t:ty) => {
-		impl AsElementWise<$t> for Mat<$t> {
-			#[inline]
-			fn ew_as_slice(&self) -> &[$t] {
-				MatrixOps::as_slice(self)
-			}
-
-			#[inline]
-			fn ew_as_mut_slice(&mut self) -> &mut [$t] {
-				MatrixOps::as_mut_slice(self)
-			}
-
-			#[inline]
-			fn ew_div_assign(&mut self, other: &Self) {
-				faer::zip!(self.as_mut(), other.as_ref()).for_each(|faer::unzip!(s, o)| {
-					*s /= *o;
-				});
-			}
-		}
-	};
-}
-
-impl_faer_as_element_wise_col!(f32);
-impl_faer_as_element_wise_col!(f64);
-impl_faer_as_element_wise_mat!(f32);
-impl_faer_as_element_wise_mat!(f64);
+impl_faer_element_wise!(f32);
+impl_faer_element_wise!(f64);
 
 // ═══════════════════════════════════════════════════════════════════════════
 //  Tests
@@ -1248,26 +1210,76 @@ mod tests {
 	}
 
 	#[test]
-	fn test_as_element_wise_col() {
+	fn test_element_wise_col() {
 		let mut v = <Col<f64> as VectorOps<f64>>::from_slice(&[2.0, 6.0, 12.0]);
 		let d = <Col<f64> as VectorOps<f64>>::from_slice(&[1.0, 2.0, 3.0]);
-		AsElementWise::ew_div_assign(&mut v, &d);
+		ElementWise::ew_div_assign(&mut v, &d);
 		assert!((v[0] - 2.0).abs() < 1e-14);
 		assert!((v[1] - 3.0).abs() < 1e-14);
 		assert!((v[2] - 4.0).abs() < 1e-14);
+		ElementWise::ew_clamp_min(&mut v, 3.5);
+		assert_eq!((v[0], v[1], v[2]), (3.5, 3.5, 4.0));
+	}
+
+	/// A 5×3 matrix has a padded column stride in faer: whole-matrix slices
+	/// are impossible, every entry-wise operation must go column by column.
+	#[test]
+	fn test_element_wise_mat_with_padded_stride() {
+		let mut m = <Mat<f64> as MatrixOps<f64>>::zeros(5, 3);
+		let data: Vec<f64> = (1..=15).map(f64::from).collect();
+		ElementWise::ew_copy_from_slice(&mut m, &data);
+		for j in 0..3 {
+			for i in 0..5 {
+				assert_eq!(MatrixView::get(&m, i, j), data[j * 5 + i]);
+			}
+		}
+		let d = <Mat<f64> as MatrixOps<f64>>::from_fn(5, 3, |_, _| 2.0);
+		ElementWise::ew_div_assign(&mut m, &d);
+		assert_eq!(MatrixView::get(&m, 4, 2), 7.5);
+
+		MatrixOps::map_mut(&mut m, |x| 2.0 * x);
+		let total = MatrixView::fold(&m, 0.0, |acc, x| acc + x);
+		assert!((total - 120.0).abs() < 1e-12);
 	}
 
 	#[test]
-	fn test_as_element_wise_mat() {
-		let mut m =
-			<Mat<f64> as MatrixOps<f64>>::from_fn(2, 2, |i, j| ((i + 1) * (j + 1) * 6) as f64);
-		let d = <Mat<f64> as MatrixOps<f64>>::from_fn(2, 2, |i, j| ((i + 1) * (j + 1)) as f64);
-		AsElementWise::ew_div_assign(&mut m, &d);
-		// All entries should be 6.0
-		for i in 0..2 {
-			for j in 0..2 {
-				assert!((MatrixView::get(&m, i, j) - 6.0).abs() < 1e-14);
+	fn test_frobenius_dot_matches_definition() {
+		let a = <Mat<f64> as MatrixOps<f64>>::from_fn(7, 3, |i, j| (i as f64) - 2.0 * (j as f64));
+		let b = <Mat<f64> as MatrixOps<f64>>::from_fn(7, 3, |i, j| 0.5 * (i * j) as f64 + 1.0);
+		let mut expected = 0.0;
+		for j in 0..3 {
+			for i in 0..7 {
+				expected += a[(i, j)] * b[(i, j)];
 			}
 		}
+		assert!((MatrixView::frobenius_dot(&a, &b) - expected).abs() < 1e-12);
+	}
+
+	/// The lower triangle of this non-symmetric matrix is SPD: a
+	/// Cholesky-first inverse would silently invert a different matrix.
+	#[test]
+	fn test_inverse_of_non_symmetric_matrix() {
+		let a = <Mat<f64> as MatrixOps<f64>>::from_fn(3, 3, |i, j| match (i, j) {
+			(0, 0) | (1, 1) | (2, 2) => 4.0,
+			(0, 2) => 3.0,
+			(1, 0) => 1.0,
+			_ => 0.5,
+		});
+		let mut inv = <Mat<f64> as MatrixOps<f64>>::zeros(3, 3);
+		assert!(DecompositionOps::inverse(&a, &mut inv));
+		let prod = &a * &inv;
+		for i in 0..3 {
+			for j in 0..3 {
+				let expected = if i == j { 1.0 } else { 0.0 };
+				assert!((prod[(i, j)] - expected).abs() < 1e-12);
+			}
+		}
+	}
+
+	#[test]
+	fn test_inverse_reports_singular_matrix() {
+		let a = <Mat<f64> as MatrixOps<f64>>::from_fn(2, 2, |i, j| ((i + 1) * (j + 1)) as f64);
+		let mut inv = <Mat<f64> as MatrixOps<f64>>::zeros(2, 2);
+		assert!(!DecompositionOps::inverse(&a, &mut inv));
 	}
 }

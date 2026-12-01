@@ -232,21 +232,7 @@ where
 	) -> T {
 		self.compute_residual(point, ws);
 
-		let n = self.data.nrows();
-		let m = self.data.ncols();
-		let half = <T as Scalar>::from_f64(0.5);
-		let mut frobenius_sq = T::zero();
-		let mut l1_cost = T::zero();
-
-		let r_slice = ws.residual.as_slice();
-		for &rk in &r_slice[..n * m] {
-			frobenius_sq += rk * rk;
-			if self.mu > T::zero() {
-				l1_cost += huber(rk, self.huber_delta);
-			}
-		}
-
-		half * frobenius_sq + self.mu * l1_cost
+		self.residual_cost(ws)
 	}
 
 	fn riemannian_gradient(
@@ -272,19 +258,7 @@ where
 	) -> T {
 		self.compute_residual(point, ws);
 
-		let n = self.data.nrows();
-		let m = self.data.ncols();
-		let half = <T as Scalar>::from_f64(0.5);
-		let mut frobenius_sq = T::zero();
-		let mut l1_cost = T::zero();
-		let r_slice = ws.residual.as_slice();
-		for &rk in &r_slice[..n * m] {
-			frobenius_sq += rk * rk;
-			if self.mu > T::zero() {
-				l1_cost += huber(rk, self.huber_delta);
-			}
-		}
-		let cost = half * frobenius_sq + self.mu * l1_cost;
+		let cost = self.residual_cost(ws);
 
 		self.compute_egrad(point, ws);
 		manifold.euclidean_to_riemannian_gradient(point, &ws.egrad, gradient, manifold_ws);
@@ -293,6 +267,19 @@ where
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> RobustPCA<T, B> {
+	/// ½‖R‖²_F + μ Σᵢⱼ huber(Rᵢⱼ) for the residual stored in the workspace.
+	fn residual_cost(&self, ws: &RobustPCAWorkspace<T, B>) -> T {
+		let half = <T as Scalar>::from_f64(0.5);
+		let quadratic = half * ws.residual.frobenius_dot(&ws.residual);
+		if self.mu > T::zero() {
+			let delta = self.huber_delta;
+			let robust = ws.residual.fold(T::zero(), |acc, r| acc + huber(r, delta));
+			quadratic + self.mu * robust
+		} else {
+			quadratic
+		}
+	}
+
 	fn compute_residual(&self, point: &B::Matrix, ws: &mut RobustPCAWorkspace<T, B>) {
 		ws.ytd
 			.gemm_at(T::one(), point.as_view(), self.data.as_view(), T::zero());
@@ -307,13 +294,8 @@ impl<T: Scalar, B: LinAlgBackend<T>> RobustPCA<T, B> {
 			.gemm_bt(-T::one(), self.data.as_view(), ws.ytd.as_view(), T::zero());
 
 		if self.mu > T::zero() {
-			let n = self.data.nrows();
-			let m = self.data.ncols();
-
-			let r_slice = ws.residual.as_mut_slice();
-			for val in &mut r_slice[..n * m] {
-				*val = huber_deriv(*val, self.huber_delta);
-			}
+			let delta = self.huber_delta;
+			ws.residual.map_mut(|r| huber_deriv(r, delta));
 
 			ws.tmp_np
 				.gemm_bt(-self.mu, ws.residual.as_view(), ws.ytd.as_view(), T::zero());

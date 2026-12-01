@@ -9,7 +9,8 @@ use nalgebra::{DMatrix, DMatrixView, DVector, DVectorView, RealField, Scalar as 
 use num_traits::Float;
 
 use super::traits::{
-	DecompositionOps, LinAlgBackend, MatrixOps, MatrixView, RealScalar, VectorOps, VectorView,
+	DecompositionOps, ElementWise, LinAlgBackend, MatrixOps, MatrixView, RealScalar, VectorOps,
+	VectorView,
 };
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -436,16 +437,6 @@ where
 		view.copy_from(src);
 	}
 
-	#[inline]
-	fn as_slice(&self) -> &[T] {
-		nalgebra::Matrix::as_slice(self)
-	}
-
-	#[inline]
-	fn as_mut_slice(&mut self) -> &mut [T] {
-		nalgebra::Matrix::as_mut_slice(self)
-	}
-
 	fn column_as_mut_slice(&mut self, j: usize) -> &mut [T] {
 		let nrows = nalgebra::Matrix::nrows(self);
 		let start = j * nrows;
@@ -607,11 +598,25 @@ where
 		}
 	}
 
-	#[inline]
 	fn symmetric_eigen(&self, eigenvalues: &mut DVector<T>, eigenvectors: &mut Self) {
+		// nalgebra reads the lower triangle, like faer, but returns the
+		// eigenvalues unsorted: sort them ascending to honour the contract.
 		let decomp = nalgebra::SymmetricEigen::new(self.clone());
-		eigenvalues.copy_from(&decomp.eigenvalues);
-		eigenvectors.copy_from(&decomp.eigenvectors);
+		let n = decomp.eigenvalues.len();
+		let mut order: Vec<usize> = (0..n).collect();
+		// Eigenvalues of a finite symmetric matrix are finite: the partial
+		// order is total on them.
+		order.sort_unstable_by(|&a, &b| {
+			decomp.eigenvalues[a]
+				.partial_cmp(&decomp.eigenvalues[b])
+				.unwrap_or(std::cmp::Ordering::Equal)
+		});
+		for (k, &src) in order.iter().enumerate() {
+			eigenvalues[k] = decomp.eigenvalues[src];
+			eigenvectors
+				.column_mut(k)
+				.copy_from(&decomp.eigenvectors.column(src));
+		}
 	}
 
 	#[inline]
@@ -646,6 +651,61 @@ where
 			}
 			None => false,
 		}
+	}
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  ElementWise (used by the Jacobi preconditioner)
+// ═══════════════════════════════════════════════════════════════════════════
+
+impl<T> ElementWise<T> for DVector<T>
+where
+	T: RealScalar + NalgebraScalar + RealField,
+{
+	#[inline]
+	fn ew_len(&self) -> usize {
+		self.len()
+	}
+
+	fn ew_copy_from_slice(&mut self, data: &[T]) {
+		assert_eq!(data.len(), self.len(), "ElementWise: length mismatch");
+		self.as_mut_slice().copy_from_slice(data);
+	}
+
+	#[inline]
+	fn ew_div_assign(&mut self, other: &Self) {
+		self.component_div_assign(other);
+	}
+
+	#[inline]
+	fn ew_clamp_min(&mut self, min: T) {
+		self.apply(|x| *x = Float::max(*x, min));
+	}
+}
+
+impl<T> ElementWise<T> for DMatrix<T>
+where
+	T: RealScalar + NalgebraScalar + RealField,
+{
+	#[inline]
+	fn ew_len(&self) -> usize {
+		self.len()
+	}
+
+	/// `DMatrix` storage is column-major and unpadded.
+	fn ew_copy_from_slice(&mut self, data: &[T]) {
+		assert_eq!(data.len(), self.len(), "ElementWise: length mismatch");
+		self.as_mut_slice().copy_from_slice(data);
+	}
+
+	#[inline]
+	fn ew_div_assign(&mut self, other: &Self) {
+		self.component_div_assign(other);
+	}
+
+	#[inline]
+	fn ew_clamp_min(&mut self, min: T) {
+		self.apply(|x| *x = Float::max(*x, min));
 	}
 }
 
@@ -868,5 +928,50 @@ mod tests {
 		let m = <M as MatrixOps<f64>>::identity(3);
 		assert_eq!(VectorView::len(&v), 5);
 		assert_eq!(MatrixView::nrows(&m), 3);
+	}
+
+	/// The trait promises ascending eigenvalues with matching eigenvectors,
+	/// whatever order nalgebra's solver produces.
+	#[test]
+	fn test_symmetric_eigen_is_sorted_and_consistent() {
+		let a = DMatrix::<f64>::from_row_slice(
+			4,
+			4,
+			&[
+				5.0, 1.0, 0.0, 2.0, //
+				1.0, -3.0, 0.5, 0.0, //
+				0.0, 0.5, 9.0, 1.0, //
+				2.0, 0.0, 1.0, 0.0,
+			],
+		);
+		let mut values = DVector::<f64>::zeros(4);
+		let mut vectors = DMatrix::<f64>::zeros(4, 4);
+		DecompositionOps::symmetric_eigen(&a, &mut values, &mut vectors);
+		for k in 1..4 {
+			assert!(values[k - 1] <= values[k]);
+		}
+		for k in 0..4 {
+			let residual = &a * vectors.column(k) - vectors.column(k) * values[k];
+			assert!(residual.norm() < 1e-10);
+		}
+	}
+
+	#[test]
+	fn test_element_wise_matrix() {
+		let mut m = DMatrix::<f64>::zeros(3, 2);
+		ElementWise::ew_copy_from_slice(&mut m, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+		assert_relative_eq!(m[(2, 1)], 6.0);
+		let d = DMatrix::<f64>::from_element(3, 2, 2.0);
+		ElementWise::ew_div_assign(&mut m, &d);
+		ElementWise::ew_clamp_min(&mut m, 1.0);
+		assert_relative_eq!(m[(0, 0)], 1.0);
+		assert_relative_eq!(m[(2, 1)], 3.0);
+	}
+
+	#[test]
+	fn test_inverse_detects_singular_matrix() {
+		let a = DMatrix::<f64>::from_row_slice(2, 2, &[1.0, 2.0, 2.0, 4.0]);
+		let mut inv = DMatrix::<f64>::zeros(2, 2);
+		assert!(!DecompositionOps::inverse(&a, &mut inv));
 	}
 }

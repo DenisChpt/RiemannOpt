@@ -236,10 +236,22 @@ pub trait MatrixView<T: RealScalar>: Sized + Clone + Debug {
 	fn column_dot(&self, j: usize, other: &Self, k: usize) -> T;
 
 	/// Frobenius inner product: ⟨A, B⟩_F = tr(Aᵀ B) = Σᵢⱼ Aᵢⱼ Bᵢⱼ.
-	///
-	/// Default implementation iterates element-wise. Backends should override
-	/// with SIMD-optimized kernels (e.g. faer `zip!`).
 	fn frobenius_dot(&self, other: &Self) -> T;
+
+	/// Folds every entry, column by column (column-major order).
+	///
+	/// Zero-allocation reduction for element-wise costs (e.g. Huber losses)
+	/// that have no BLAS equivalent.
+	#[inline]
+	fn fold<A>(&self, init: A, mut f: impl FnMut(A, T) -> A) -> A {
+		let mut acc = init;
+		for j in 0..self.ncols() {
+			for x in self.column(j).iter() {
+				acc = f(acc, x);
+			}
+		}
+		acc
+	}
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -318,14 +330,22 @@ pub trait MatrixOps<T: RealScalar>: MatrixView<T> + Send + Sync {
 	/// Set a block of rows [start..start+count) from another matrix.
 	fn set_rows(&mut self, start: usize, src: &Self);
 
-	/// View the full matrix data as a contiguous column-major slice.
-	fn as_slice(&self) -> &[T];
-
-	/// View the full matrix data as a mutable contiguous column-major slice.
-	fn as_mut_slice(&mut self) -> &mut [T];
-
-	/// Get a mutable slice of column `j` data (column-major layout guarantees contiguity).
+	/// Mutable slice over column `j`.
+	///
+	/// Columns are contiguous in every supported backend; the matrix as a
+	/// whole is not (faer pads the column stride for SIMD alignment), which
+	/// is why no whole-matrix slice accessor exists.
 	fn column_as_mut_slice(&mut self, j: usize) -> &mut [T];
+
+	/// Applies `f` to every entry in place: `self[i,j] = f(self[i,j])`.
+	#[inline]
+	fn map_mut(&mut self, mut f: impl FnMut(T) -> T) {
+		for j in 0..self.ncols() {
+			for v in self.column_as_mut_slice(j) {
+				*v = f(*v);
+			}
+		}
+	}
 
 	// ── In-place mutations ────────────────────────────────────────────
 
@@ -466,6 +486,9 @@ pub trait DecompositionOps<T: RealScalar>: MatrixOps<T> {
 	// ── Symmetric Eigen ──────────────────────────────────────────────
 
 	/// Symmetric eigendecomposition: self = V diag(λ) Vᵀ.
+	///
+	/// Only the lower triangle of `self` is read. Eigenvalues are returned in
+	/// ascending order, eigenvectors as the matching orthonormal columns of V.
 	fn symmetric_eigen(&self, eigenvalues: &mut Self::Col, eigenvectors: &mut Self);
 
 	// ── Cholesky ─────────────────────────────────────────────────────
@@ -475,7 +498,9 @@ pub trait DecompositionOps<T: RealScalar>: MatrixOps<T> {
 
 	// ── Inverse / Solve ──────────────────────────────────────────────
 
-	/// Matrix inverse into pre-allocated `result`.
+	/// General matrix inverse (LU with partial pivoting) into `result`.
+	///
+	/// Returns `false`, leaving `result` unspecified, if `self` is singular.
 	fn inverse(&self, result: &mut Self) -> bool;
 
 	/// Solve A x = rhs via Cholesky into pre-allocated `result`.
@@ -507,49 +532,54 @@ pub type VecOf<B, T> = <B as LinAlgBackend<T>>::Vector;
 pub type MatOf<B, T> = <B as LinAlgBackend<T>>::Matrix;
 
 // ═══════════════════════════════════════════════════════════════════════════
-//  Element-wise slice access
+//  Element-wise operations on tangent representations
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// Element-wise operations via contiguous slice access.
+/// Entry-wise operations on the ambient representation of tangent vectors.
 ///
-/// Minimal trait for types backed by a contiguous `&[T]` / `&mut [T]`.
-/// Used by the Jacobi preconditioner for O(n) element-wise division,
-/// but intentionally lives in `linalg` because it describes a property
-/// of the *representation*, not the geometry or the preconditioner.
-///
-/// Both faer (`Col<T>`, `Mat<T>`) and nalgebra (`DVector<T>`, `DMatrix<T>`)
-/// satisfy this trivially via their existing `as_slice` / `as_mut_slice`.
-pub trait AsElementWise<T: RealScalar>: Clone + Debug + Send + Sync {
-	/// View as a contiguous slice.
-	fn ew_as_slice(&self) -> &[T];
+/// Used by the Jacobi preconditioner. Implemented for the vector and matrix
+/// types of every backend, and for pairs (product manifolds).
+pub trait ElementWise<T: RealScalar> {
+	/// Total number of scalar entries.
+	fn ew_len(&self) -> usize;
 
-	/// View as a mutable contiguous slice.
-	fn ew_as_mut_slice(&mut self) -> &mut [T];
+	/// Overwrites every entry from `data`, read in column-major order
+	/// (first component first for pairs).
+	///
+	/// # Panics
+	///
+	/// Panics if `data.len() != self.ew_len()`.
+	fn ew_copy_from_slice(&mut self, data: &[T]);
 
-	/// Element-wise divide in-place: `self[i] /= other[i]`.
+	/// Entry-wise division in place: `self[i] /= other[i]`.
+	fn ew_div_assign(&mut self, other: &Self);
+
+	/// Raises every entry to at least `min`.
+	fn ew_clamp_min(&mut self, min: T);
+}
+
+impl<T: RealScalar, A: ElementWise<T>, B: ElementWise<T>> ElementWise<T> for (A, B) {
+	#[inline]
+	fn ew_len(&self) -> usize {
+		self.0.ew_len() + self.1.ew_len()
+	}
+
+	fn ew_copy_from_slice(&mut self, data: &[T]) {
+		assert_eq!(data.len(), self.ew_len(), "ElementWise: length mismatch");
+		let (head, tail) = data.split_at(self.0.ew_len());
+		self.0.ew_copy_from_slice(head);
+		self.1.ew_copy_from_slice(tail);
+	}
+
 	#[inline]
 	fn ew_div_assign(&mut self, other: &Self) {
-		let dst = self.ew_as_mut_slice();
-		let src = other.ew_as_slice();
-		debug_assert_eq!(dst.len(), src.len());
-		for (d, s) in dst.iter_mut().zip(src.iter()) {
-			*d = *d / *s;
-		}
+		self.0.ew_div_assign(&other.0);
+		self.1.ew_div_assign(&other.1);
 	}
 
-	/// Fill all elements with `value`.
-	#[inline]
-	fn ew_fill(&mut self, value: T) {
-		self.ew_as_mut_slice().fill(value);
-	}
-
-	/// Clamp all elements to be at least `min`.
 	#[inline]
 	fn ew_clamp_min(&mut self, min: T) {
-		for v in self.ew_as_mut_slice().iter_mut() {
-			if *v < min {
-				*v = min;
-			}
-		}
+		self.0.ew_clamp_min(min);
+		self.1.ew_clamp_min(min);
 	}
 }

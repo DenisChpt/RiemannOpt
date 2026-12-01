@@ -41,7 +41,7 @@
 use std::fmt::{self, Debug};
 
 use super::Preconditioner;
-use crate::linalg::AsElementWise;
+use crate::linalg::ElementWise;
 use crate::{manifold::Manifold, types::Scalar};
 
 /// Callback computing the diagonal at a point:
@@ -136,7 +136,7 @@ pub struct JacobiWorkspace<TV> {
 
 impl<T: Scalar, M: Manifold<T>> Preconditioner<T, M> for JacobiPreconditioner<T, M>
 where
-	M::TangentVector: AsElementWise<T>,
+	M::TangentVector: ElementWise<T>,
 {
 	type Workspace = JacobiWorkspace<M::TangentVector>;
 

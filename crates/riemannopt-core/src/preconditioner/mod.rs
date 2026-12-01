@@ -41,7 +41,7 @@ pub use identity::IdentityPreconditioner;
 pub use jacobi::JacobiPreconditioner;
 pub use lbfgs::LbfgsPreconditioner;
 
-pub use crate::linalg::AsElementWise;
+pub use crate::linalg::ElementWise;
 
 use crate::{manifold::Manifold, types::Scalar};
 use std::fmt::Debug;

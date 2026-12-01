@@ -38,7 +38,7 @@ use pyo3::prelude::*;
 
 use riemannopt_core::manifold::Manifold;
 use riemannopt_core::preconditioner::{
-	AsElementWise, IdentityPreconditioner, JacobiPreconditioner, LbfgsPreconditioner,
+	ElementWise, IdentityPreconditioner, JacobiPreconditioner, LbfgsPreconditioner,
 };
 use riemannopt_core::types::Scalar;
 
@@ -68,29 +68,30 @@ impl Default for DynPreconditioner {
 /// Constructs a typed `JacobiPreconditioner` from raw diagonal data and
 /// a concrete manifold. Called inside `with_preconditioner!`.
 ///
-/// Copies the diagonal into a manifold-allocated tangent vector via
-/// contiguous slice access (`AsElementWise`). Panics if the diagonal
-/// length does not match the tangent vector dimension.
+/// The diagonal is read in the column-major order of the tangent
+/// representation.
+///
+/// # Panics
+///
+/// Panics if the diagonal length does not match the number of entries of
+/// a tangent vector.
 pub fn build_jacobi<M: Manifold<f64>>(
 	manifold: &M,
 	raw_diagonal: &[f64],
 	floor: f64,
 ) -> JacobiPreconditioner<f64, M>
 where
-	M::TangentVector: AsElementWise<f64>,
+	M::TangentVector: ElementWise<f64>,
 {
 	let mut diag = manifold.allocate_tangent();
-	{
-		let slice = diag.ew_as_mut_slice();
-		assert_eq!(
-			slice.len(),
-			raw_diagonal.len(),
-			"Jacobi diagonal length ({}) does not match tangent dimension ({})",
-			raw_diagonal.len(),
-			slice.len(),
-		);
-		slice.copy_from_slice(raw_diagonal);
-	}
+	assert_eq!(
+		raw_diagonal.len(),
+		diag.ew_len(),
+		"Jacobi diagonal length ({}) does not match tangent dimension ({})",
+		raw_diagonal.len(),
+		diag.ew_len(),
+	);
+	diag.ew_copy_from_slice(raw_diagonal);
 	JacobiPreconditioner::fixed(diag).with_floor(<f64 as Scalar>::from_f64(floor))
 }
 

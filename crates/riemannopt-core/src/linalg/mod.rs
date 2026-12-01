@@ -44,8 +44,8 @@ pub mod faer_backend;
 // ── Re-exports ───────────────────────────────────────────────────────────
 
 pub use traits::{
-	AsElementWise, DecompositionOps, LinAlgBackend, MatOf, MatrixOps, MatrixView, RealScalar,
-	VecOf, VectorOps, VectorView,
+	DecompositionOps, ElementWise, LinAlgBackend, MatOf, MatrixOps, MatrixView, RealScalar, VecOf,
+	VectorOps, VectorView,
 };
 pub use types::{CholeskyResult, EigenResult, QrResult, SvdResult};
 

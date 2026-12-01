@@ -319,7 +319,6 @@ fn gradient_brockett_cost() {
 }
 
 #[test]
-#[ignore = "RobustPCA uses as_slice which panics on faer non-contiguous layout"]
 fn gradient_robust_pca() {
 	let n = 5;
 	let p = 2;
@@ -865,7 +864,7 @@ fn rosenbrock_newton() {
 // ──── RobustPCA (pure PCA) on Grassmann ───────────────────────────────────
 
 #[test]
-#[ignore = "RobustPCA uses as_slice which panics on faer non-contiguous layout"]
+#[ignore = "CG stops with LineSearchFailed before reaching the 1e-8 gradient tolerance"]
 fn robust_pca_cg() {
 	let n = 5;
 	let p = 2;
