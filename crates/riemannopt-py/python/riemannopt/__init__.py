@@ -1,10 +1,10 @@
 """RiemannOpt: Riemannian optimization in Rust.
 
-The classes and functions are documented in the type stubs, grouped by
-kind: manifolds, solvers, automatic differentiation, problems,
-preconditioners, stopping criteria and results.
+Manifolds, solvers and preconditioners are classes of this package; the
+built-in cost functions are those of ``riemannopt.problems``.
 """
 
+from riemannopt import problems
 from riemannopt._native import (
     LBFGS,
     SGD,
@@ -31,13 +31,8 @@ from riemannopt._native import (
     StoppingCriterion,
     TrustRegion,
     VectorVar,
-    brockett_cost,
     disable_parallelism,
     enable_parallelism,
-    procrustes,
-    quadratic_cost,
-    rayleigh_quotient,
-    rosenbrock,
     solve,
 )
 
@@ -67,12 +62,8 @@ __all__ = [
     "StoppingCriterion",
     "TrustRegion",
     "VectorVar",
-    "brockett_cost",
     "disable_parallelism",
     "enable_parallelism",
-    "procrustes",
-    "quadratic_cost",
-    "rayleigh_quotient",
-    "rosenbrock",
+    "problems",
     "solve",
 ]

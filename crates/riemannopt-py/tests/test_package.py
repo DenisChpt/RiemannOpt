@@ -1,45 +1,36 @@
 """The public surface of the `riemannopt` package."""
 
 import inspect
+from types import ModuleType
 
 import pytest
 
 import riemannopt as ro
 
-CLASSES = [
-    ro.Manifold,
-    ro.Solver,
-    ro.AdSession,
-    ro.ScalarVar,
-    ro.VectorVar,
-    ro.MatrixVar,
-    ro.Problem,
-    ro.Preconditioner,
-    ro.SolverResult,
-    ro.StoppingCriterion,
-]
+MODULES = pytest.mark.parametrize("module", [ro, ro.problems], ids=lambda m: m.__name__)
 
 
-def test_all_lists_the_public_names() -> None:
-    public = {name for name in vars(ro) if not name.startswith("_")}
-    assert set(ro.__all__) == public
+@MODULES
+def test_all_lists_the_public_names(module: ModuleType) -> None:
+    public = {name for name in vars(module) if not name.startswith("_")}
+    assert set(module.__all__) == public
 
 
-def test_classes_belong_to_the_package() -> None:
-    for cls in CLASSES:
-        assert cls.__module__ == "riemannopt", cls
+@MODULES
+def test_classes_belong_to_their_module(module: ModuleType) -> None:
+    for name in module.__all__:
+        obj = getattr(module, name)
+        if inspect.isclass(obj):
+            assert obj.__module__ == module.__name__, name
 
 
-def test_every_public_function_and_class_is_documented() -> None:
-    for name in ro.__all__:
-        obj = getattr(ro, name)
-        if inspect.isclass(obj) and obj in (ro.Solver, ro.Problem):
-            # Created by factories, which carry the documentation.
-            continue
-        assert inspect.getdoc(obj), name
+@MODULES
+def test_every_public_function_and_class_is_documented(module: ModuleType) -> None:
+    for name in module.__all__:
+        assert inspect.getdoc(getattr(module, name)), name
 
 
-@pytest.mark.parametrize("base", [ro.Manifold, ro.Solver, ro.Preconditioner])
+@pytest.mark.parametrize("base", [ro.Manifold, ro.Problem, ro.Solver, ro.Preconditioner])
 def test_base_classes_have_no_constructor(base: type) -> None:
     with pytest.raises(TypeError, match=f"cannot create 'riemannopt.{base.__name__}' instances"):
         base()

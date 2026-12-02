@@ -204,7 +204,7 @@ def test_vector_problems_run_on_every_vector_manifold(
     recorded = s.build_vector_problem(s.quad_form(s.input_vector(6), s.constant_matrix(a)))
     x = model.draw(rng)
     actual = evaluate(recorded, model.manifold, x)
-    expected = evaluate(ro.rayleigh_quotient(a), model.manifold, x)
+    expected = evaluate(ro.problems.RayleighQuotient(a), model.manifold, x)
     assert actual == pytest.approx(expected, rel=ROUNDING)
 
 
@@ -220,7 +220,7 @@ def test_matrix_problems_run_on_every_matrix_manifold(
     recorded = s.build_matrix_problem(s.neg_s(trace))
     x = model.draw(rng)
     actual = evaluate(recorded, model.manifold, x)
-    expected = evaluate(ro.brockett_cost(a), model.manifold, x)
+    expected = evaluate(ro.problems.BrockettCost(a), model.manifold, x)
     assert actual == pytest.approx(expected, rel=ROUNDING)
 
 

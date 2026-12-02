@@ -44,7 +44,11 @@ def test_random_points_lie_on_the_manifold(model: Model) -> None:
 @MODELS
 def test_random_points_are_valid_initial_points(model: Model) -> None:
     point = model.manifold.random_point(seed=0)
-    problem = ro.rosenbrock() if point.ndim == 1 else ro.brockett_cost(np.eye(model.shape[0]))
+    problem = (
+        ro.problems.Rosenbrock()
+        if point.ndim == 1
+        else ro.problems.BrockettCost(np.eye(model.shape[0]))
+    )
     ro.solve(ro.LBFGS(), problem, model.manifold, point, stop_after(0))
 
 

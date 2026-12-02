@@ -63,7 +63,9 @@ def quadratic(rng: np.random.Generator) -> Quadratic:
     """A quadratic on ℝ⁵ of condition number 10."""
     a = symmetric_with_spectrum(rng, np.geomspace(1.0, 10.0, 5))
     b = rng.standard_normal(5)
-    return Quadratic(ro.quadratic_cost(a, b, 0.0), ro.Euclidean(5), rng.standard_normal(5), a, b)
+    return Quadratic(
+        ro.problems.QuadraticCost(a, b, 0.0), ro.Euclidean(5), rng.standard_normal(5), a, b
+    )
 
 
 @pytest.fixture
@@ -74,7 +76,9 @@ def rayleigh(rng: np.random.Generator) -> Instance:
     puts the value within 1e-12 of the minimum.
     """
     a = symmetric_with_spectrum(rng, np.arange(1.0, 11.0))
-    return Instance(ro.rayleigh_quotient(a), ro.Sphere(10), unit_columns(rng.standard_normal(10)))
+    return Instance(
+        ro.problems.RayleighQuotient(a), ro.Sphere(10), unit_columns(rng.standard_normal(10))
+    )
 
 
 def assert_same_point(actual: Array, expected: Array) -> None:
@@ -410,7 +414,7 @@ def test_max_time(rayleigh: Instance) -> None:
 
 
 def test_a_non_finite_cost_stops_the_solve() -> None:
-    problem = ro.rayleigh_quotient(np.array([[1.0, np.nan], [np.nan, 1.0]]))
+    problem = ro.problems.RayleighQuotient(np.array([[1.0, np.nan], [np.nan, 1.0]]))
     result = ro.solve(ro.LBFGS(), problem, ro.Sphere(2), np.array([1.0, 0.0]))
     assert result.termination_reason == "NumericalError"
     assert not result.converged
@@ -511,7 +515,7 @@ def test_jacobi_matrix_diagonal_scales_each_entry(rng: np.random.Generator) -> N
         return v - x0 * np.sum(x0 * v, axis=0)
 
     expected = unit_columns(x0 - 0.1 * project(project(-2 * a @ x0) / diagonal))
-    brockett = Instance(ro.brockett_cost(a), ro.Oblique(4, 3), x0)
+    brockett = Instance(ro.problems.BrockettCost(a), ro.Oblique(4, 3), x0)
     for layout in (np.ascontiguousarray, np.asfortranarray):
         pre = ro.JacobiPreconditioner(layout(diagonal))
         assert_same_point(brockett.iterate(ro.SGD(learning_rate=0.1), 1, pre), expected)
@@ -564,7 +568,7 @@ def test_jacobi_diagonal_must_have_the_shape_of_the_points() -> None:
     ):
         ro.solve(
             ro.ConjugateGradient(),
-            ro.rosenbrock(),
+            ro.problems.Rosenbrock(),
             ro.Euclidean(6),
             np.zeros(6),
             preconditioner=pre,

@@ -92,7 +92,7 @@ a = np.diag(np.arange(1.0, 11.0))
 x0 = np.full(10, 10**-0.5)
 result = ro.solve(
     ro.TrustRegion(),
-    ro.rayleigh_quotient(a),
+    ro.problems.RayleighQuotient(a),
     ro.Sphere(10),
     x0,
     ro.StoppingCriterion(gradient_tolerance=1e-10),

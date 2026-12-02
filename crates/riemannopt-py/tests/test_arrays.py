@@ -8,6 +8,7 @@ from collections.abc import Callable
 
 import numpy as np
 import pytest
+from numpy.typing import ArrayLike
 
 import riemannopt as ro
 from support import Array, orthonormal, stop_after, symmetric_with_spectrum, unit_columns
@@ -43,7 +44,7 @@ def test_matrices_of_any_layout_give_identical_results(
     x0 = orthonormal(rng, 5, 3)
 
     def solve(a: Array, b: Array, x0: Array) -> Array:
-        problem = ro.procrustes(a, b)
+        problem = ro.problems.OrthogonalProcrustes(a, b)
         return ro.solve(ro.LBFGS(), problem, ro.Stiefel(5, 3), x0, stop_after(10)).point
 
     reference = solve(a, b, x0)
@@ -59,18 +60,39 @@ def test_vectors_of_any_layout_give_identical_results(
     x0 = unit_columns(rng.standard_normal(6))
 
     def solve(b: Array, x0: Array) -> Array:
-        problem = ro.quadratic_cost(a, b, 0.0)
+        problem = ro.problems.QuadraticCost(a, b, 0.0)
         return ro.solve(ro.LBFGS(), problem, ro.Sphere(6), x0, stop_after(10)).point
 
     reference = solve(b, x0)
     np.testing.assert_array_equal(solve(layout(b), layout(x0)), reference)
 
 
+@pytest.mark.parametrize(
+    "convert",
+    [lambda a: a.tolist(), lambda a: a.astype(np.int64), lambda a: a.astype(np.float32)],
+    ids=["list", "int64", "float32"],
+)
+def test_problem_data_may_be_any_array_like(
+    convert: Callable[[Array], ArrayLike], rng: np.random.Generator
+) -> None:
+    # Integers are represented exactly in float32 and float64: the converted
+    # data are the same.
+    a = rng.integers(-5, 6, (4, 4)).astype(np.float64)
+    b = rng.integers(-5, 6, 4).astype(np.float64)
+    x0 = unit_columns(rng.standard_normal(4))
+
+    def solve(a: ArrayLike, b: ArrayLike) -> Array:
+        problem = ro.problems.QuadraticCost(a, b)
+        return ro.solve(ro.LBFGS(), problem, ro.Sphere(4), x0, stop_after(10)).point
+
+    np.testing.assert_array_equal(solve(convert(a), convert(b)), solve(a, b))
+
+
 def test_the_initial_point_is_not_modified(rng: np.random.Generator) -> None:
     x0 = orthonormal(rng, 5, 2)
     copy = x0.copy()
     a = symmetric_with_spectrum(rng, np.arange(1.0, 6.0))
-    ro.solve(ro.LBFGS(), ro.brockett_cost(a), ro.Stiefel(5, 2), x0, stop_after(10))
+    ro.solve(ro.LBFGS(), ro.problems.BrockettCost(a), ro.Stiefel(5, 2), x0, stop_after(10))
     np.testing.assert_array_equal(x0, copy)
 
 
@@ -94,7 +116,7 @@ def test_the_initial_point_must_have_the_shape_of_the_points(
     manifold: ro.Manifold, point: Array, message: str
 ) -> None:
     with pytest.raises(ValueError, match=f"initial_point has {message}"):
-        ro.solve(ro.LBFGS(), ro.rosenbrock(), manifold, point, stop_after(0))
+        ro.solve(ro.LBFGS(), ro.problems.Rosenbrock(), manifold, point, stop_after(0))
 
 
 @pytest.mark.parametrize(
@@ -123,7 +145,11 @@ def test_the_initial_point_must_have_the_shape_of_the_points(
 def test_the_initial_point_must_lie_on_the_manifold(
     manifold: ro.Manifold, point: Array, name: str
 ) -> None:
-    problem = ro.rosenbrock() if point.ndim == 1 else ro.brockett_cost(np.eye(point.shape[0]))
+    problem = (
+        ro.problems.Rosenbrock()
+        if point.ndim == 1
+        else ro.problems.BrockettCost(np.eye(point.shape[0]))
+    )
     with pytest.raises(ValueError, match=f"the point does not lie on the {name} manifold"):
         ro.solve(ro.LBFGS(), problem, manifold, point, stop_after(0))
 
@@ -132,7 +158,7 @@ def test_membership_is_checked_up_to_the_square_root_of_epsilon() -> None:
     # √ε ≈ 1.5e-8: above the rounding of any construction of a point, below
     # a modelling error.
     point = np.array([0.6, 0.8, 0.0])
-    problem = ro.rayleigh_quotient(np.eye(3))
+    problem = ro.problems.RayleighQuotient(np.eye(3))
     ro.solve(ro.LBFGS(), problem, ro.Sphere(3), (1 + 1e-10) * point, stop_after(0))
     with pytest.raises(ValueError, match="does not lie on the Sphere manifold"):
         ro.solve(ro.LBFGS(), problem, ro.Sphere(3), (1 + 1e-6) * point, stop_after(0))

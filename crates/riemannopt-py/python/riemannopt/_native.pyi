@@ -1,4 +1,4 @@
-"""Type stubs for riemannopt."""
+"""Type stubs of the extension module, documented in its docstrings."""
 
 from typing import Literal, TypeAlias, final
 
@@ -14,6 +14,7 @@ __all__ = [
     "SPD",
     "AdSession",
     "Adam",
+    "BrockettCost",
     "ConjugateGradient",
     "Euclidean",
     "Grassmann",
@@ -24,8 +25,12 @@ __all__ = [
     "MatrixVar",
     "Newton",
     "Oblique",
+    "OrthogonalProcrustes",
     "Preconditioner",
     "Problem",
+    "QuadraticCost",
+    "RayleighQuotient",
+    "Rosenbrock",
     "ScalarVar",
     "Solver",
     "SolverResult",
@@ -34,13 +39,8 @@ __all__ = [
     "StoppingCriterion",
     "TrustRegion",
     "VectorVar",
-    "brockett_cost",
     "disable_parallelism",
     "enable_parallelism",
-    "procrustes",
-    "quadratic_cost",
-    "rayleigh_quotient",
-    "rosenbrock",
     "solve",
 ]
 
@@ -197,14 +197,28 @@ class AdSession:
 
 # ── Problems ──────────────────────────────────────────────────────────
 
-@final
+@disjoint_base
 class Problem: ...
 
-def rayleigh_quotient(a: _Array) -> Problem: ...
-def quadratic_cost(a: _Array, b: _Array, c: float) -> Problem: ...
-def rosenbrock() -> Problem: ...
-def brockett_cost(a: _Array) -> Problem: ...
-def procrustes(a: _Array, b: _Array) -> Problem: ...
+@final
+class RayleighQuotient(Problem):
+    def __new__(cls, a: ArrayLike) -> RayleighQuotient: ...
+
+@final
+class QuadraticCost(Problem):
+    def __new__(cls, a: ArrayLike, b: ArrayLike, c: float = 0.0) -> QuadraticCost: ...
+
+@final
+class Rosenbrock(Problem):
+    def __new__(cls) -> Rosenbrock: ...
+
+@final
+class BrockettCost(Problem):
+    def __new__(cls, a: ArrayLike) -> BrockettCost: ...
+
+@final
+class OrthogonalProcrustes(Problem):
+    def __new__(cls, a: ArrayLike, b: ArrayLike) -> OrthogonalProcrustes: ...
 
 # ── Preconditioners ───────────────────────────────────────────────────
 

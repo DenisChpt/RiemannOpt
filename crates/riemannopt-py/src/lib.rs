@@ -61,11 +61,11 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 	// Problem
 	m.add_class::<problem::PyProblem>()?;
-	m.add_function(wrap_pyfunction!(problem::rayleigh_quotient, m)?)?;
-	m.add_function(wrap_pyfunction!(problem::quadratic_cost, m)?)?;
-	m.add_function(wrap_pyfunction!(problem::rosenbrock, m)?)?;
-	m.add_function(wrap_pyfunction!(problem::brockett_cost, m)?)?;
-	m.add_function(wrap_pyfunction!(problem::procrustes, m)?)?;
+	m.add_class::<problem::PyRayleighQuotient>()?;
+	m.add_class::<problem::PyQuadraticCost>()?;
+	m.add_class::<problem::PyRosenbrock>()?;
+	m.add_class::<problem::PyBrockettCost>()?;
+	m.add_class::<problem::PyOrthogonalProcrustes>()?;
 
 	// Preconditioner
 	m.add_class::<preconditioner::PyPreconditioner>()?;
