@@ -244,7 +244,7 @@ def test_every_solver_reaches_the_gradient_tolerance(
             "gradient_clip=2.0)",
         ),
         (ro.LBFGS(memory=7), "LBFGS(memory=7)"),
-        (ro.ConjugateGradient(), "ConjugateGradient(beta_rule='hestenes-stiefel')"),
+        (ro.ConjugateGradient(), "ConjugateGradient(beta_rule='hager-zhang')"),
         (
             ro.ConjugateGradient(beta_rule="dai-yuan"),
             "ConjugateGradient(beta_rule='dai-yuan')",

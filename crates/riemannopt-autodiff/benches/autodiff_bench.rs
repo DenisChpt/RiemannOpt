@@ -1,211 +1,129 @@
-//! Performance benchmarks for autodiff forward+backward cycle.
+//! The cost of automatic differentiation against analytic derivatives.
 //!
-//! Run with: `cargo bench -p riemannopt-autodiff`
-//!
-//! Compares:
-//! - AutoDiff cost_and_gradient vs hand-coded analytical
-//! - Session overhead across problem sizes
-//! - Zero-alloc verification (2nd iteration should be as fast as 1st)
+//! Run with `cargo bench -p riemannopt-autodiff`. Each benchmark evaluates
+//! the cost and the Riemannian gradient of the same function, written
+//! analytically in `riemannopt-core`, recorded once into a function
+//! (compiled), and recorded at every evaluation (dynamic).
+
+use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use rand::RngExt;
+use rand::SeedableRng;
+use rand::rngs::StdRng;
+use rand_distr::{Distribution, StandardNormal};
 
-use riemannopt_core::linalg::{FaerBackend, LinAlgBackend, MatrixOps};
-use riemannopt_core::manifold::{Euclidean, Manifold, Sphere};
+use riemannopt_autodiff::{AdSession, AutoDiffProblem, MVar, SVar, VVar};
+use riemannopt_core::linalg::{FaerBackend, LinAlgBackend};
+use riemannopt_core::manifold::{Manifold, Sphere, Stiefel};
 use riemannopt_core::problem::Problem;
-
-use riemannopt_autodiff::{AdSession, AutoDiffProblem};
+use riemannopt_core::problem::grassmann::BrockettCost;
+use riemannopt_core::problem::sphere::RayleighQuotient;
 
 type B = FaerBackend;
-type Vec64 = <B as LinAlgBackend<f64>>::Vector;
 type Mat64 = <B as LinAlgBackend<f64>>::Matrix;
 
-fn random_spd(n: usize) -> Mat64 {
-	use rand::RngExt;
-	let mut rng = rand::rng();
-	let a = Mat64::from_fn(n, n, |_, _| rng.random_range(-1.0..1.0));
-	let mut r = Mat64::zeros(n, n);
-	r.gemm_at(1.0, a.as_view(), a.as_view(), 0.0);
-	for i in 0..n {
-		*r.get_mut(i, i) = r.get(i, i) + 1.0;
-	}
-	r
+fn symmetric(n: usize) -> Mat64 {
+	let mut rng = StdRng::seed_from_u64(0);
+	let a = Mat64::from_fn(n, n, |_, _| StandardNormal.sample(&mut rng));
+	Mat64::from_fn(n, n, |i, j| f64::midpoint(a[(i, j)], a[(j, i)]))
 }
 
-// ════════════════════════════════════════════════════════════════════════
-//  AutoDiff session: forward + backward micro-benchmarks
-// ════════════════════════════════════════════════════════════════════════
-
-fn bench_session_quadform(c: &mut Criterion) {
-	let mut group = c.benchmark_group("ad_session_quadform");
-	for &n in &[10, 50, 100, 500] {
-		group.bench_with_input(BenchmarkId::new("dim", n), &n, |b, &n| {
-			let a = random_spd(n);
-			let x = Vec64::from_fn(n, |i| (i as f64 + 1.0) * 0.01);
-			let mut session = AdSession::<f64, B>::new();
-			// Warmup to allocate buffers
-			{
-				let xv = session.input_vector(&x);
-				let am = session.constant_matrix(&a);
-				let loss = session.quad_form(xv, am);
-				session.backward(loss);
-			}
-			b.iter(|| {
-				session.reset();
-				let xv = session.input_vector(&x);
-				let am = session.constant_matrix(&a);
-				let loss = session.quad_form(xv, am);
-				session.backward(loss);
-			});
+/// Benchmarks `cost_and_gradient` of `problem` at a random point.
+fn bench<M: Manifold<f64>, P: Problem<f64, M>>(
+	group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
+	name: &str,
+	n: usize,
+	manifold: &M,
+	problem: &P,
+) {
+	let mut x = manifold.allocate_point();
+	manifold.random_point(&mut StdRng::seed_from_u64(1), &mut x);
+	let mut gradient = manifold.allocate_tangent();
+	let mut ws = problem.create_workspace(manifold, &x);
+	let mut manifold_ws = manifold.create_workspace(&x);
+	group.bench_with_input(BenchmarkId::new(name, n), &n, |b, _| {
+		b.iter(|| {
+			black_box(problem.cost_and_gradient(
+				manifold,
+				black_box(&x),
+				&mut gradient,
+				&mut ws,
+				&mut manifold_ws,
+			))
 		});
-	}
-	group.finish();
+	});
 }
 
-fn bench_session_matvec_dot(c: &mut Criterion) {
-	let mut group = c.benchmark_group("ad_session_matvec_dot");
-	for &n in &[10, 50, 100, 500] {
-		group.bench_with_input(BenchmarkId::new("dim", n), &n, |b, &n| {
-			let a = random_spd(n);
-			let x = Vec64::from_fn(n, |i| (i as f64 + 1.0) * 0.01);
-			let mut session = AdSession::<f64, B>::new();
-			// Warmup
-			{
-				let xv = session.input_vector(&x);
-				let am = session.constant_matrix(&a);
-				let ax = session.mat_vec(am, xv);
-				let loss = session.dot(ax, ax);
-				session.backward(loss);
-			}
-			b.iter(|| {
-				session.reset();
-				let xv = session.input_vector(&x);
-				let am = session.constant_matrix(&a);
-				let ax = session.mat_vec(am, xv);
-				let loss = session.dot(ax, ax);
-				session.backward(loss);
-			});
-		});
-	}
-	group.finish();
-}
-
-// ════════════════════════════════════════════════════════════════════════
-//  AutoDiff Problem: cost_and_gradient vs hand-coded
-// ════════════════════════════════════════════════════════════════════════
-
-fn bench_rayleigh_autodiff_vs_analytical(c: &mut Criterion) {
-	let mut group = c.benchmark_group("rayleigh_ad_vs_analytical");
-	for &n in &[10, 50, 100] {
-		let a = random_spd(n);
+fn rayleigh_quotient(c: &mut Criterion) {
+	let mut group = c.benchmark_group("rayleigh_quotient");
+	for n in [10, 100, 500] {
+		let a = symmetric(n);
 		let sphere = Sphere::<f64, B>::new(n);
-		let mut point = sphere.allocate_point();
-		sphere.random_point(&mut rand::rng(), &mut point);
-		let mut grad = sphere.allocate_tangent();
-
-		// Analytical
-		{
-			let a_clone = a.clone();
-			let problem =
-				riemannopt_core::problem::sphere::RayleighQuotient::<f64, B>::new(a_clone);
-			let mut ws = problem.create_workspace(&sphere, &point);
-			let mut man_ws = sphere.create_workspace(&point);
-			group.bench_with_input(BenchmarkId::new("analytical", n), &n, |b, _| {
-				b.iter(|| {
-					problem.cost_and_gradient(&sphere, &point, &mut grad, &mut ws, &mut man_ws)
-				});
-			});
-		}
-
-		// AutoDiff
-		{
-			let ad_problem = AutoDiffProblem::<f64, B, _>::new(move |s, xv| {
-				let am = s.constant_matrix(&a);
-				s.quad_form(xv, am)
-			});
-			let mut ws = ad_problem.create_workspace(&sphere, &point);
-			let mut man_ws = sphere.create_workspace(&point);
-			// Warmup
-			ad_problem.cost_and_gradient(&sphere, &point, &mut grad, &mut ws, &mut man_ws);
-			group.bench_with_input(BenchmarkId::new("autodiff", n), &n, |b, _| {
-				b.iter(|| {
-					ad_problem.cost_and_gradient(&sphere, &point, &mut grad, &mut ws, &mut man_ws)
-				});
-			});
-		}
+		let cost = |s: &mut AdSession<f64, B>, x: VVar| -> SVar {
+			let a = s.constant_matrix(&a);
+			let ax = s.mat_vec(a, x);
+			s.dot(x, ax)
+		};
+		bench(
+			&mut group,
+			"analytic",
+			n,
+			&sphere,
+			&RayleighQuotient::<f64, B>::new(a.clone()),
+		);
+		bench(
+			&mut group,
+			"compiled",
+			n,
+			&sphere,
+			&AutoDiffProblem::new(cost),
+		);
+		bench(
+			&mut group,
+			"dynamic",
+			n,
+			&sphere,
+			&AutoDiffProblem::dynamic(cost),
+		);
 	}
 	group.finish();
 }
 
-fn bench_ridge_autodiff_vs_analytical(c: &mut Criterion) {
-	let mut group = c.benchmark_group("ridge_ad_vs_analytical");
-	for &(m, n) in &[(100, 10), (500, 50)] {
-		let label = format!("{m}x{n}");
-		let mut rng = rand::rng();
-		let x_data = Mat64::from_fn(m, n, |_, _| rng.random_range(-1.0..1.0));
-		let y = Vec64::from_fn(m, |_| rng.random_range(-1.0..1.0));
-		let euclidean = Euclidean::<f64, B>::new(n);
-		let point = Vec64::zeros(n);
-		let mut grad = euclidean.allocate_tangent();
-
-		// Analytical
-		{
-			let problem = riemannopt_core::problem::euclidean::RidgeRegression::<f64, B>::new(
-				x_data.clone(),
-				y.clone(),
-				0.01,
-			);
-			let mut ws = problem.create_workspace(&euclidean, &point);
-			let mut man_ws = euclidean.create_workspace(&point);
-			group.bench_with_input(BenchmarkId::new("analytical", &label), &(m, n), |b, _| {
-				b.iter(|| {
-					problem.cost_and_gradient(&euclidean, &point, &mut grad, &mut ws, &mut man_ws)
-				});
-			});
-		}
-
-		// AutoDiff
-		{
-			let m_f = m;
-			let ad_problem = AutoDiffProblem::<f64, B, _>::new(move |s, wv| {
-				let xm = s.constant_matrix(&x_data);
-				let yv = s.constant_vector(&y);
-				let pred = s.mat_vec(xm, wv);
-				let residual = s.sub_v(pred, yv);
-				let mse = s.dot(residual, residual);
-				let inv_2m = s.constant_scalar(1.0 / (2.0 * m_f as f64));
-				let mse_scaled = s.mul_s(inv_2m, mse);
-				let reg_coeff = s.constant_scalar(0.005); // lambda/2
-				let w_sq = s.dot(wv, wv);
-				let reg = s.mul_s(reg_coeff, w_sq);
-				s.add_s(mse_scaled, reg)
-			});
-			let mut ws = ad_problem.create_workspace(&euclidean, &point);
-			let mut man_ws = euclidean.create_workspace(&point);
-			// Warmup
-			ad_problem.cost_and_gradient(&euclidean, &point, &mut grad, &mut ws, &mut man_ws);
-			group.bench_with_input(BenchmarkId::new("autodiff", &label), &(m, n), |b, _| {
-				b.iter(|| {
-					ad_problem.cost_and_gradient(
-						&euclidean,
-						&point,
-						&mut grad,
-						&mut ws,
-						&mut man_ws,
-					)
-				});
-			});
-		}
+fn brockett_cost(c: &mut Criterion) {
+	let mut group = c.benchmark_group("brockett_cost");
+	for n in [10, 100, 500] {
+		let a = symmetric(n);
+		let stiefel = Stiefel::<f64, B>::new(n, 5);
+		let cost = |s: &mut AdSession<f64, B>, x: MVar| -> SVar {
+			let a = s.constant_matrix(&a);
+			let ax = s.matmul(a, x);
+			let trace = s.dot(x, ax);
+			s.neg(trace)
+		};
+		bench(
+			&mut group,
+			"analytic",
+			n,
+			&stiefel,
+			&BrockettCost::<f64, B>::new(a.clone()),
+		);
+		bench(
+			&mut group,
+			"compiled",
+			n,
+			&stiefel,
+			&AutoDiffProblem::new(cost),
+		);
+		bench(
+			&mut group,
+			"dynamic",
+			n,
+			&stiefel,
+			&AutoDiffProblem::dynamic(cost),
+		);
 	}
 	group.finish();
 }
 
-criterion_group!(
-	ad_benches,
-	bench_session_quadform,
-	bench_session_matvec_dot,
-	bench_rayleigh_autodiff_vs_analytical,
-	bench_ridge_autodiff_vs_analytical,
-);
-
-criterion_main!(ad_benches);
+criterion_group!(benches, rayleigh_quotient, brockett_cost);
+criterion_main!(benches);

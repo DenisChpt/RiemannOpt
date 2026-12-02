@@ -52,11 +52,10 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 	m.add_class::<solver::PyTrustRegion>()?;
 	m.add_class::<solver::PyNewton>()?;
 
-	// AutoDiff
+	// Traced cost functions
 	m.add_class::<autodiff::PyGraph>()?;
-	m.add_class::<autodiff::ScalarVar>()?;
-	m.add_class::<autodiff::VectorVar>()?;
-	m.add_class::<autodiff::MatrixVar>()?;
+	m.add_class::<autodiff::PyNode>()?;
+	m.add("OPERATIONS", autodiff::operations(m.py())?)?;
 
 	// Problem
 	m.add_class::<problem::PyProblem>()?;

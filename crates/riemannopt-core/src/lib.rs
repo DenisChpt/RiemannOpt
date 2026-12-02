@@ -62,9 +62,9 @@ pub mod prelude {
 		ICAContrast, OrderedBrockett, OrthogonalICA, OrthogonalProcrustes,
 	};
 	pub use crate::solver::{
-		Adam, AdamConfig, CGConfig, ConjugateGradient, LBFGS, LBFGSConfig, MomentumMethod, Newton,
-		NewtonConfig, SGD, SGDConfig, Solver, SolverResult, StoppingCriterion, TerminationReason,
-		TrustRegion, TrustRegionConfig,
+		Adam, AdamConfig, CGConfig, ConjugateGradient, HagerZhangLineSearch, LBFGS, LBFGSConfig,
+		MomentumMethod, Newton, NewtonConfig, SGD, SGDConfig, Solver, SolverResult,
+		StoppingCriterion, TerminationReason, TrustRegion, TrustRegionConfig,
 	};
 	pub use crate::types::Scalar;
 

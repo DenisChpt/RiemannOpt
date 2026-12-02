@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 
 import riemannopt as ro
+from riemannopt import _native
 from support import (
     MATRIX_MODELS,
     ROUNDING,
@@ -91,6 +92,24 @@ VECTOR_COSTS: dict[str, Cost] = {
     "np.sqrt": lambda x: np.sqrt(x @ x),
     "np.sin": lambda x: np.sin(x @ C),
     "np.cos": lambda x: np.cos(x @ C),
+    "np.tanh": lambda x: np.tanh(x @ C),
+    # Entry-wise functions of a vector
+    "np.exp-vector": lambda x: np.exp(x) @ D,
+    "np.expm1-vector": lambda x: np.expm1(x) @ D,
+    "np.log-vector": lambda x: np.log(x * x + 1) @ D,
+    "np.log1p-vector": lambda x: np.log1p(x * x) @ D,
+    "np.sqrt-vector": lambda x: np.sqrt(x * x + 1) @ D,
+    "np.sin-vector": lambda x: np.sin(x) @ D,
+    "np.cos-vector": lambda x: np.cos(x) @ D,
+    "np.tanh-vector": lambda x: np.tanh(x) @ D,
+    "abs-vector": lambda x: abs(x) @ D,
+    "divide-vector": lambda x: (C / x) @ D,
+    "power-vector": lambda x: ((x * x + 1) ** 0.5) @ D,
+    "power-expression": lambda x: ((x * x + 1) ** (x @ C)) @ D,
+    "power-reflected": lambda x: (2.0**x) @ D,
+    "np.maximum": lambda x: np.maximum(x, 0.3) @ D,
+    "np.minimum": lambda x: np.minimum(C, x) @ D,
+    "np.logaddexp": lambda x: np.logaddexp(0, x) @ D,
     # NumPy functions and methods
     "np.add": lambda x: np.add(C, x) @ D,
     "np.multiply": lambda x: np.multiply(x, C) @ D,
@@ -100,8 +119,11 @@ VECTOR_COSTS: dict[str, Cost] = {
     "np.vdot": lambda x: np.vdot(C, x),
     "np.sum": lambda x: np.sum(x * C),
     "np.linalg.norm": lambda x: np.linalg.norm(x),
+    "np.mean": lambda x: np.mean(x * C),
+    "np.outer": lambda x: np.vdot(np.outer(x, C), A),
     "dot": lambda x: x.dot(C),
     "sum": lambda x: (x * C).sum(),
+    "mean": lambda x: (x * C).mean(),
     # Indexing
     "index": lambda x: x[0] * x[3] - x[-1],
     "iterate": lambda x: sum(xi * ci for xi, ci in zip(x, C, strict=True)),
@@ -117,6 +139,9 @@ MATRIX_COSTS: dict[str, Cost] = {
     "multiply-scalar-expression": lambda x: np.vdot(np.vdot(x, P2) * x, P),
     "divide-scalar": lambda x: np.vdot(x / K, P),
     "negative": lambda x: np.vdot(-x, P),
+    "multiply": lambda x: np.vdot(x * P2, P),
+    "divide": lambda x: np.vdot(P / (x * x + 1), P2),
+    "power-2": lambda x: np.vdot(x**2, P),
     "matmul-left": lambda x: np.vdot(Q @ x, S),
     "matmul-right": lambda x: np.vdot(x @ R, T),
     "matmul-matrix-vector": lambda x: (x @ W) @ D,
@@ -129,6 +154,14 @@ MATRIX_COSTS: dict[str, Cost] = {
     "np.trace": lambda x: np.trace(x.T @ A @ x),
     "np.trace-rectangular": lambda x: np.trace(x),
     "np.sum": lambda x: np.sum(x @ R),
+    "np.sum-axis-0": lambda x: np.sum(x, axis=0) @ W,
+    "np.sum-axis-1": lambda x: np.sum(x, axis=1) @ D,
+    "np.mean-axis--1": lambda x: np.mean(x, axis=-1) @ D,
+    "np.exp": lambda x: np.sum(np.exp(x)),
+    "np.maximum": lambda x: np.vdot(np.maximum(x, P), P2),
+    "np.logaddexp": lambda x: np.sum(np.logaddexp(x, P)),
+    # Constant on the oblique manifold for A = I: the columns of AX.
+    "column-norms": lambda x: np.sum(np.sqrt(np.sum((A @ x) ** 2, axis=0))),
     "np.linalg.norm": lambda x: np.linalg.norm(x @ R),
     "trace": lambda x: (x.T @ A @ x).trace(),
     "transpose-method": lambda x: np.vdot(x.transpose(), P.T),
@@ -161,6 +194,55 @@ def test_matrix_operations(cost: Cost, rng: np.random.Generator) -> None:
     g = finite_difference_gradient(cost, x)
     expected = np.linalg.norm(g - x * np.sum(x * g, axis=0))
     assert gradient_norm == pytest.approx(expected, rel=GRADIENT_TOLERANCE)
+
+
+# The ufuncs of the engine: those of NumPy that `_native.OPERATIONS` names,
+# matmul aside, which applies to vectors and matrices alike.
+UFUNCS = sorted(
+    name
+    for name in _native.OPERATIONS
+    if isinstance(getattr(np, name, None), np.ufunc) and name != "matmul"
+)
+
+
+@pytest.mark.parametrize("name", UFUNCS)
+def test_every_ufunc_of_the_engine_is_traced(name: str, rng: np.random.Generator) -> None:
+    # Entries in [0.5, 2], in the domain of every function, and distinct
+    # from those of the second operand.
+    ufunc: np.ufunc = getattr(np, name)
+    second = rng.uniform(0.5, 2.0, 4)
+
+    def cost(x: Any) -> Any:
+        y = ufunc(x) if ufunc.nin == 1 else ufunc(x, second)
+        return np.vdot(y, D)
+
+    x = rng.uniform(0.5, 2.0, 4)
+    value, gradient_norm = evaluate(cost, ro.Euclidean(4), x)
+    assert value == pytest.approx(cost(x), rel=ROUNDING)
+    expected = np.linalg.norm(finite_difference_gradient(cost, x))
+    assert gradient_norm == pytest.approx(expected, rel=GRADIENT_TOLERANCE)
+
+
+def test_the_engine_has_the_elementary_ufuncs() -> None:
+    assert set(UFUNCS) >= {
+        "add",
+        "subtract",
+        "multiply",
+        "divide",
+        "power",
+        "negative",
+        "absolute",
+        "square",
+        "sqrt",
+        "exp",
+        "log",
+        "sin",
+        "cos",
+        "tanh",
+        "maximum",
+        "minimum",
+        "logaddexp",
+    }
 
 
 @pytest.mark.parametrize("model", VECTOR_MODELS, ids=str)
@@ -253,70 +335,28 @@ MATRIX = ro.Stiefel(4, 3)
     ("cost", "manifold", "message"),
     [
         pytest.param(
-            lambda x: np.sum(np.exp(x)),
+            lambda x: np.sum(np.arctan(x)),
             VECTOR,
-            "np.exp applies to scalars only: entry-wise functions of arrays are not supported",
-            id="np.exp(vector)",
+            "np.arctan is not supported by traced cost functions",
+            id="np.arctan",
         ),
         pytest.param(
-            lambda x: abs(x) @ C,
-            VECTOR,
-            "abs applies to scalars only",
-            id="abs(vector)",
-        ),
-        pytest.param(
-            lambda x: np.vdot(x * x, P),
+            lambda x: np.sum(x, axis=2) @ W,
             MATRIX,
-            r"the entry-wise product of matrices is not supported: np.vdot\(X, Y\)",
-            id="matrix*matrix",
+            "sum: the axis must be None, or 0 or 1 for a matrix, got 2",
+            id="np.sum(axis=2)",
         ),
         pytest.param(
-            lambda x: np.vdot(x**2, P),
-            MATRIX,
-            "the entry-wise product of matrices is not supported",
-            id="matrix**2",
-        ),
-        pytest.param(
-            lambda x: (C / x) @ D,
+            lambda x: np.mean(x, axis=1),
             VECTOR,
-            "division by an array is not supported, only by a scalar",
-            id="scalar/vector",
-        ),
-        pytest.param(
-            lambda x: (x**0.5) @ D,
-            VECTOR,
-            "their exponent must be a positive integer constant",
-            id="vector**0.5",
-        ),
-        pytest.param(
-            lambda x: (x ** (x @ C)) @ D,
-            VECTOR,
-            "their exponent must be a positive integer constant",
-            id="vector**expression",
-        ),
-        pytest.param(
-            lambda x: (2.0**x) @ D,
-            VECTOR,
-            "powers with an array exponent are not supported",
-            id="scalar**vector",
-        ),
-        pytest.param(
-            lambda x: np.sum(x, axis=0),
-            VECTOR,
-            "sum: only the sum of all the entries is supported",
-            id="np.sum(axis=0)",
+            "mean: the axis must be None, or 0 or 1 for a matrix, got 1",
+            id="np.mean(axis=1)",
         ),
         pytest.param(
             lambda x: np.linalg.norm(x, ord=1),
             VECTOR,
             "norm: only the Euclidean and Frobenius norms are supported",
             id="np.linalg.norm(ord=1)",
-        ),
-        pytest.param(
-            lambda x: np.tanh(x @ C),
-            VECTOR,
-            "operand type",
-            id="np.tanh",
         ),
         pytest.param(
             lambda x: np.max(x),
@@ -351,33 +391,44 @@ def test_unsupported_operations_raise_type_error(
         pytest.param(
             lambda x: (x + np.ones(3)) @ C,
             VECTOR,
-            r"operands of shapes \(4,\) and \(3,\): arrays combine entry-wise "
-            "with arrays of the same shape and with scalars",
+            r"add: incompatible shapes \(4,\) and \(3,\)",
             id="add",
         ),
         pytest.param(
             lambda x: np.vdot(x * np.ones(3), P),
             MATRIX,
-            r"operands of shapes \(4, 3\) and \(3,\)",
+            r"multiply: incompatible shapes \(4, 3\) and \(3,\)",
             id="multiply",
         ),
         pytest.param(
             lambda x: x @ np.ones(3),
             VECTOR,
-            r"matmul: shapes \(4,\) and \(3,\) are not aligned: 4 \(dim 0\) != 3 \(dim 0\)",
-            id="matmul",
+            r"dot: incompatible shapes \(4,\) and \(3,\)",
+            id="matmul-vectors",
         ),
         pytest.param(
             lambda x: np.sum(x @ x),
             MATRIX,
-            r"matmul: shapes \(4, 3\) and \(4, 3\) are not aligned",
+            r"matmul: incompatible shapes \(4, 3\) and \(4, 3\)",
             id="matmul-matrices",
+        ),
+        pytest.param(
+            lambda x: np.sum(x @ np.ones(4)),
+            MATRIX,
+            r"mat_vec: incompatible shapes \(4, 3\) and \(4,\)",
+            id="matmul-matrix-vector",
         ),
         pytest.param(
             lambda x: x @ C @ 2.0,
             VECTOR,
             "matmul: the operands must be vectors or matrices, use \\* for scalars",
             id="matmul-scalar",
+        ),
+        pytest.param(
+            lambda x: np.sum(np.outer(x, np.ones((2, 2)))),
+            VECTOR,
+            r"outer takes a vector, got shape \(2, 2\)",
+            id="outer",
         ),
         pytest.param(
             lambda x: np.trace(x),
@@ -388,13 +439,13 @@ def test_unsupported_operations_raise_type_error(
         pytest.param(
             lambda x: np.vdot(x, np.ones(3)),
             VECTOR,
-            r"vdot: the operands must be arrays of the same shape, got \(4,\) and \(3,\)",
+            r"dot: incompatible shapes \(4,\) and \(3,\)",
             id="vdot",
         ),
         pytest.param(
-            lambda x: x @ np.ones((4, 4, 4)) @ x,
+            lambda x: (x + np.ones((2, 2, 2))) @ C,
             VECTOR,
-            r"constants have at most 2 dimensions, got shape \(4, 4, 4\)",
+            r"constants have at most 2 dimensions, got shape \[2, 2, 2\]",
             id="3-D-constant",
         ),
         pytest.param(
@@ -415,7 +466,9 @@ def test_incompatible_shapes_raise_value_error(
 @pytest.mark.parametrize(
     ("cost", "error", "message"),
     [
-        pytest.param(lambda x: x[4], IndexError, "index 4 is out of bounds for size 4", id="x[4]"),
+        pytest.param(
+            lambda x: x[4], IndexError, "index 4 is out of bounds for axis 0 with size 4", id="x[4]"
+        ),
         pytest.param(lambda x: x[-5], IndexError, "index -5 is out of bounds", id="x[-5]"),
         pytest.param(lambda x: (x @ C)[0], IndexError, "a scalar cannot be indexed", id="scalar"),
     ],
@@ -485,8 +538,12 @@ def test_expressions_of_another_trace_are_rejected() -> None:
     trace(leak, VECTOR)
     with pytest.raises(ValueError, match="the expression comes from the tracing of another cost"):
         trace(lambda x: x @ leaked[0], VECTOR)
-    with pytest.raises(TypeError, match="must return a value computed from its argument"):
+    with pytest.raises(
+        ValueError, match="the expression comes from a cost function already traced"
+    ):
         trace(lambda x: leaked[0] @ C, VECTOR)
+    with pytest.raises(TypeError, match="must return a value computed from its argument"):
+        trace(lambda x: leaked[0], VECTOR)
 
 
 def test_exceptions_of_the_cost_function_propagate() -> None:

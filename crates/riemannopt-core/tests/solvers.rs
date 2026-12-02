@@ -2,7 +2,9 @@
 
 mod common;
 
-use common::{B, Mat64, Vec64, eigenvalues, random_matrix, random_spd, random_vector, rng};
+use common::{
+	B, Mat64, Vec64, eigenvalues, random_matrix, random_spd, random_symmetric, random_vector, rng,
+};
 use riemannopt_core::linalg::{DecompositionOps, MatrixOps, MatrixView, VectorOps};
 use riemannopt_core::manifold::{
 	Euclidean, FixedRank, Grassmann, Manifold, Oblique, SPD, Sphere, Stiefel,
@@ -287,6 +289,10 @@ fn trust_region_finds_smallest_eigenvalue() {
 	);
 }
 
+/// Near the minimiser f no longer changes in floating point, and a line
+/// search on its values alone stalls at gradients of the order of
+/// √ε‖A‖ ≈ 10⁻⁷. Reading φ' instead, CG reaches gradients a hundred times
+/// the rounding error of the gradient, ε‖A‖ ≈ 10⁻¹⁵ (‖A‖ < 5).
 #[test]
 fn conjugate_gradient_finds_smallest_eigenvalue() {
 	let (problem, _, lambda_min) = rayleigh(8, 8);
@@ -296,11 +302,12 @@ fn conjugate_gradient_finds_smallest_eigenvalue() {
 		&problem,
 		&sphere,
 		&random_point(&sphere, 9),
-		&stopping(2000, 1e-9),
+		&stopping(2000, 1e-13),
 	);
 	assert_converged(&result, "CG");
+	// Both values carry rounding errors of the order of ε‖A‖.
 	assert!(
-		(result.value - lambda_min).abs() < 1e-10,
+		(result.value - lambda_min).abs() < 1e-14,
 		"CG: f = {}, λ_min = {lambda_min}",
 		result.value
 	);
@@ -625,13 +632,12 @@ fn trust_region_with_jacobi_preconditioner() {
 }
 
 /// Preconditioning must pay: with the exact Jacobi preconditioner CG needs
-/// far fewer iterations than without (10⁻⁶ is above the rounding floor of
-/// the cost-based line search for this conditioning).
+/// far fewer iterations than without.
 #[test]
 fn conjugate_gradient_with_jacobi_preconditioner() {
 	let (problem, diag, x_star) = badly_scaled_quadratic();
 	let manifold = Euclidean::<f64, B>::new(8);
-	let stop = stopping(5000, 1e-6);
+	let stop = stopping(5000, 1e-10);
 	let mut pre = JacobiPreconditioner::fixed(diag);
 	let with = ConjugateGradient::with_default_config().solve(
 		&problem,
@@ -648,7 +654,8 @@ fn conjugate_gradient_with_jacobi_preconditioner() {
 		&stop,
 	);
 	assert_converged(&with, "Preconditioned CG");
-	assert_close(&with.point, &x_star, 1e-6, "Preconditioned CG");
+	// ‖x − x*‖ ≤ ‖A⁻¹‖‖g‖ = ‖g‖ ≤ 10⁻¹⁰, the eigenvalues of A being ≥ 1.
+	assert_close(&with.point, &x_star, 1e-10, "Preconditioned CG");
 	assert!(
 		4 * with.iterations < without.iterations,
 		"{} iterations with the preconditioner, {} without",
@@ -661,12 +668,19 @@ fn conjugate_gradient_with_jacobi_preconditioner() {
 /// preconditioner, so P⁻¹ = I/4 must leave every CG variant unchanged: after
 /// ten iterations the two runs agree to rounding (‖g‖² is computed as ⟨g, g⟩
 /// in one and (√⟨g, g⟩)² in the other, so they drift apart over many more).
+/// The first step of a search is the previous one doubled: the interpolation
+/// of rule I1 divides by a difference of nearby values of f, which would
+/// amplify the rounding differences between the runs at every iteration.
 #[test]
 fn conjugate_gradient_is_invariant_under_constant_preconditioning() {
 	use riemannopt_core::solver::conjugate_gradient::ConjugateGradientMethod as Method;
 	let (problem, _, _) = badly_scaled_quadratic();
 	let manifold = Euclidean::<f64, B>::new(8);
 	let stop = stopping(10, 1e-14);
+	let line_search = HagerZhangLineSearch {
+		quad_step: None,
+		..HagerZhangLineSearch::default()
+	};
 	for method in [
 		Method::FletcherReeves,
 		Method::PolakRibiere,
@@ -675,7 +689,9 @@ fn conjugate_gradient_is_invariant_under_constant_preconditioning() {
 		Method::HagerZhang,
 		Method::LiuStorey,
 	] {
-		let config = CGConfig::new().with_method(method);
+		let config = CGConfig::new()
+			.with_method(method)
+			.with_line_search(line_search);
 		let plain = solve(
 			&mut ConjugateGradient::new(config.clone()),
 			&problem,
@@ -699,6 +715,135 @@ fn conjugate_gradient_is_invariant_under_constant_preconditioning() {
 			&format!("{method:?} with P⁻¹ = I/4"),
 		);
 	}
+}
+
+/// Every β is a ratio of inner products of the same degree in f, so CG
+/// must not see a scaling of the cost: with f/2⁴⁰, every quantity of the
+/// run is the original one times a power of two, rounded alike, and the
+/// iterates must be the same. An absolute breakdown test on the
+/// denominators, |den| ≤ ε, fails this: it reset β to 0 as soon as they
+/// fell below 2.2 × 10⁻¹⁶, which near a minimiser they all do.
+#[test]
+fn conjugate_gradient_is_invariant_under_scaling_of_the_cost() {
+	use riemannopt_core::solver::conjugate_gradient::ConjugateGradientMethod as Method;
+	let (problem, _, _) = badly_scaled_quadratic();
+	let scale = 2f64.powi(-40);
+	let scaled_problem = QuadraticCost::<f64, B>::new(
+		Mat64::from_fn(8, 8, |i, j| scale * problem.a[(i, j)]),
+		Vec64::from_fn(8, |i| scale * problem.b[i]),
+		0.0,
+	);
+	let manifold = Euclidean::<f64, B>::new(8);
+	// No gradient tolerance: it is absolute, and would stop the scaled run
+	// earlier.
+	let stop = StoppingCriterion {
+		gradient_tolerance: None,
+		..stopping(20, 0.0)
+	};
+	for method in [
+		Method::FletcherReeves,
+		Method::PolakRibiere,
+		Method::HestenesStiefel,
+		Method::DaiYuan,
+		Method::HagerZhang,
+		Method::LiuStorey,
+	] {
+		let config = CGConfig::new().with_method(method);
+		let plain = solve(
+			&mut ConjugateGradient::new(config.clone()),
+			&problem,
+			&manifold,
+			&Vec64::zeros(8),
+			&stop,
+		);
+		let scaled = solve(
+			&mut ConjugateGradient::new(config),
+			&scaled_problem,
+			&manifold,
+			&Vec64::zeros(8),
+			&stop,
+		);
+		assert_eq!(plain.iterations, 20, "{method:?}");
+		assert_eq!(scaled.point, plain.point, "{method:?} on f/2⁴⁰");
+	}
+}
+
+/// Fletcher–Reeves and Dai–Yuan have ‖g‖² for numerator: once the steps
+/// become short, β stays close to 1 and repeats a poor direction, unless CG
+/// restarts when successive gradients are far from orthogonal (Powell 1977);
+/// without this test Dai–Yuan stalls on this problem. With the default
+/// restarts, every β rule solves a quadratic of condition number 100 in 50
+/// dimensions, A = Q diag(λ) Qᵀ for the eigenvectors Q of a random
+/// symmetric matrix.
+#[test]
+fn every_beta_rule_solves_a_quadratic() {
+	use riemannopt_core::solver::conjugate_gradient::ConjugateGradientMethod as Method;
+	let n = 50;
+	let mut q = Mat64::zeros(n, n);
+	let mut scratch = <Mat64 as DecompositionOps<f64>>::create_eigen_scratch(n);
+	let symmetric = random_symmetric(&mut rng(0), n);
+	symmetric.symmetric_eigen(&mut Vec64::zeros(n), &mut q, &mut scratch);
+	let lambda = |k: usize| 100f64.powf(k as f64 / (n - 1) as f64);
+	// Q f(Λ) Qᵀ, symmetric to rounding: A and A⁻¹.
+	let spectral = |f: &dyn Fn(f64) -> f64| {
+		Mat64::from_fn(n, n, |i, j| {
+			(0..n).map(|k| q[(i, k)] * f(lambda(k)) * q[(j, k)]).sum()
+		})
+	};
+	let a = spectral(&|l| l);
+	let a = Mat64::from_fn(n, n, |i, j| f64::midpoint(a[(i, j)], a[(j, i)]));
+	let inverse = spectral(&f64::recip);
+	let b = Vec64::from_fn(n, |i| ((7 * i + 3) % 11) as f64 - 5.0);
+	let x_star = Vec64::from_fn(n, |i| -(0..n).map(|j| inverse[(i, j)] * b[j]).sum::<f64>());
+	let problem = QuadraticCost::<f64, B>::new(a, b, 0.0);
+	let manifold = Euclidean::<f64, B>::new(n);
+	for method in [
+		Method::FletcherReeves,
+		Method::PolakRibiere,
+		Method::HestenesStiefel,
+		Method::DaiYuan,
+		Method::HagerZhang,
+		Method::LiuStorey,
+	] {
+		let result = solve(
+			&mut ConjugateGradient::new(CGConfig::new().with_method(method)),
+			&problem,
+			&manifold,
+			&Vec64::zeros(n),
+			&stopping(1000, 1e-10),
+		);
+		let what = format!("{method:?}");
+		assert_converged(&result, &what);
+		// ‖x − x*‖ ≤ ‖A⁻¹‖‖g‖ ≤ 10⁻¹⁰, the eigenvalues of A being ≥ 1, and
+		// x* carries an error of order ε cond(A) ‖x*‖ ≈ 10⁻¹³.
+		assert_close(&result.point, &x_star, 1e-9, &what);
+	}
+}
+
+/// By default CG restarts every n iterations, n the dimension of the
+/// manifold: 2 on the Rosenbrock function of the plane, which CG takes more
+/// than 2 iterations to minimise. Powell's test is disabled, which would
+/// restart CG before.
+#[test]
+fn conjugate_gradient_restarts_every_dimension_by_default() {
+	let run = |restart_period| {
+		let config = CGConfig {
+			restart_period,
+			orth_value: f64::INFINITY,
+			..CGConfig::new()
+		};
+		solve(
+			&mut ConjugateGradient::new(config),
+			&Rosenbrock::<f64, B>::new(),
+			&Euclidean::<f64, B>::new(2),
+			&rosenbrock_start(),
+			&stopping(5000, 1e-9),
+		)
+	};
+	let default = run(None);
+	assert!(default.iterations > 2);
+	assert_eq!(default.point, run(Some(2)).point);
+	assert_ne!(default.point, run(Some(usize::MAX)).point);
 }
 
 #[test]

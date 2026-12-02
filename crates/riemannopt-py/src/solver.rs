@@ -249,12 +249,14 @@ const BETA_RULES: [(&str, ConjugateGradientMethod); 6] = [
 	("liu-storey", ConjugateGradientMethod::LiuStorey),
 ];
 
-/// Riemannian nonlinear conjugate gradient with an Armijo line search.
+/// Riemannian nonlinear conjugate gradient with the line search of Hager
+/// and Zhang (CG_DESCENT), which reaches gradients at the rounding error of
+/// the cost.
 ///
 /// Args:
-///     beta_rule: The formula for β: ``"fletcher-reeves"``,
-///         ``"polak-ribiere"`` (truncated at 0), ``"hestenes-stiefel"``,
-///         ``"dai-yuan"``, ``"hager-zhang"`` or ``"liu-storey"``.
+///     beta_rule: The formula for β: ``"hager-zhang"``, the default,
+///         ``"fletcher-reeves"``, ``"polak-ribiere"`` (truncated at 0),
+///         ``"hestenes-stiefel"``, ``"dai-yuan"`` or ``"liu-storey"``.
 #[pyclass(
 	name = "ConjugateGradient",
 	module = "riemannopt",
@@ -267,7 +269,7 @@ pub struct PyConjugateGradient;
 #[pymethods]
 impl PyConjugateGradient {
 	#[new]
-	#[pyo3(signature = (beta_rule="hestenes-stiefel"))]
+	#[pyo3(signature = (beta_rule="hager-zhang"))]
 	fn new(py: Python<'_>, beta_rule: &str) -> PyResult<PyClassInitializer<Self>> {
 		let Some(&(_, method)) = BETA_RULES.iter().find(|(name, _)| *name == beta_rule) else {
 			let names: Vec<String> = BETA_RULES

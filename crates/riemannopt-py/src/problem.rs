@@ -6,7 +6,7 @@ use std::fmt;
 use numpy::{AllowTypeChange, PyArrayLike1, PyArrayLike2};
 use pyo3::PyClass;
 use pyo3::prelude::*;
-use riemannopt_autodiff::{AdSession, AutoDiffMatProblem, AutoDiffProblem, MVar, SVar, VVar};
+use riemannopt_autodiff::{AutoDiffProblem, MVar, VVar};
 use riemannopt_core::linalg::VectorView;
 use riemannopt_core::problem::QuadraticCost;
 use riemannopt_core::problem::euclidean::Rosenbrock;
@@ -14,23 +14,19 @@ use riemannopt_core::problem::grassmann::BrockettCost;
 use riemannopt_core::problem::sphere::RayleighQuotient;
 use riemannopt_core::problem::stiefel::OrthogonalProcrustes;
 
-use crate::autodiff::CompiledGraph;
 use crate::convert::{
 	B, Shape, float_repr, numpy_1d_to_col, numpy_2d_to_mat, symmetric_part, value_error,
 };
 
-type VecClosure = Box<dyn Fn(&mut AdSession<f64, B>, VVar) -> SVar + Send + Sync>;
-type MatClosure = Box<dyn Fn(&mut AdSession<f64, B>, MVar) -> SVar + Send + Sync>;
-
 pub(crate) enum DynVecProblem {
-	AutoDiff(AutoDiffProblem<f64, B, VecClosure>),
+	AutoDiff(AutoDiffProblem<f64, B, VVar>),
 	Rayleigh(RayleighQuotient<f64, B>),
 	Quadratic(QuadraticCost<f64, B>),
 	Rosenbrock(Rosenbrock<f64, B>),
 }
 
 pub(crate) enum DynMatProblem {
-	AutoDiff(AutoDiffMatProblem<f64, B, MatClosure>),
+	AutoDiff(AutoDiffProblem<f64, B, MVar>),
 	Brockett(BrockettCost<f64, B>),
 	Procrustes(OrthogonalProcrustes<f64, B>),
 }
@@ -102,22 +98,28 @@ impl PyProblem {
 		.add_subclass(S::default())
 	}
 
-	pub(crate) fn autodiff_vector(graph: CompiledGraph, description: String) -> Self {
-		let domain = Domain::Exact(graph.input_shape());
-		let closure: VecClosure = Box::new(move |session, x| graph.replay_vector(session, x));
+	/// A traced cost of vectors of the length of its input.
+	pub(crate) fn traced_vector(
+		problem: AutoDiffProblem<f64, B, VVar>,
+		shape: Shape,
+		description: String,
+	) -> Self {
 		Self {
-			inner: DynProblem::Vec(DynVecProblem::AutoDiff(AutoDiffProblem::new(closure))),
-			domain,
+			inner: DynProblem::Vec(DynVecProblem::AutoDiff(problem)),
+			domain: Domain::Exact(shape),
 			description,
 		}
 	}
 
-	pub(crate) fn autodiff_matrix(graph: CompiledGraph, description: String) -> Self {
-		let domain = Domain::Exact(graph.input_shape());
-		let closure: MatClosure = Box::new(move |session, x| graph.replay_matrix(session, x));
+	/// A traced cost of matrices of the shape of its input.
+	pub(crate) fn traced_matrix(
+		problem: AutoDiffProblem<f64, B, MVar>,
+		shape: Shape,
+		description: String,
+	) -> Self {
 		Self {
-			inner: DynProblem::Mat(DynMatProblem::AutoDiff(AutoDiffMatProblem::new(closure))),
-			domain,
+			inner: DynProblem::Mat(DynMatProblem::AutoDiff(problem)),
+			domain: Domain::Exact(shape),
 			description,
 		}
 	}

@@ -1,14 +1,16 @@
 """Tracing of cost functions written with NumPy.
 
 ``minimize`` calls a cost function once, on an ``Expression`` standing for
-the point. The operations applied to it are recorded into a graph, which
-the solver then evaluates and differentiates in Rust at every iteration,
-without calling back into Python.
+the point. The operations applied to it are recorded into a graph of the
+automatic differentiation engine, which compiles it and evaluates and
+differentiates it in Rust at every iteration, without calling back into
+Python: constants, and the values computed from them alone, are computed
+once.
 
-Operations on constants alone are computed by NumPy while tracing; those
-that involve the point are recorded with their constant operands, which the
-graph copies. A constant matrix multiplied on the left by a vector is
-recorded transposed, so that the graph computes Aᵀv without transposing.
+The engine names its operations as NumPy names its universal functions:
+the ufuncs of one or two arguments are recorded by their names, and those
+the engine does not have raise a ``TypeError``. Shapes are checked by the
+engine as operations are recorded.
 """
 
 from __future__ import annotations
@@ -18,14 +20,9 @@ from collections.abc import Callable, Collection, Iterator
 from typing import Any, NoReturn, TypeAlias
 
 import numpy as np
-from numpy.typing import ArrayLike, NDArray
+from numpy.typing import ArrayLike
 
 from riemannopt import _native
-
-_Var: TypeAlias = _native.ScalarVar | _native.VectorVar | _native.MatrixVar
-
-_SUFFIX = ("s", "v", "m")
-"""The suffix of the graph operations on scalars, vectors and matrices."""
 
 
 class _Graph:
@@ -38,10 +35,7 @@ class _Graph:
         self._constants: dict[int, tuple[object, Expression]] = {}
 
     def input(self, shape: tuple[int, ...]) -> Expression:
-        if len(shape) == 1:
-            return Expression(self, self.native.input_vector(shape[0]))
-        rows, cols = shape
-        return Expression(self, self.native.input_matrix(rows, cols))
+        return Expression(self, self.native.input(list(shape)))
 
     def lift(self, value: _Operand) -> Expression:
         """`value` as an expression of this graph: constants are recorded."""
@@ -52,23 +46,14 @@ class _Graph:
         cached = self._constants.get(id(value))
         if cached is not None:
             return cached[1]
-        array = np.asarray(value, dtype=np.float64)
-        var: _Var
-        if array.ndim == 0:
-            var = self.native.constant_scalar(float(array))
-        elif array.ndim == 1:
-            var = self.native.constant_vector(array)
-        elif array.ndim == 2:
-            var = self.native.constant_matrix(array)
-        else:
-            raise ValueError(f"constants have at most 2 dimensions, got shape {array.shape}")
-        expression = Expression(self, var)
+        expression = Expression(self, self.native.constant(np.asarray(value, dtype=np.float64)))
         self._constants[id(value)] = (value, expression)
         return expression
 
-    def apply(self, operation: str, *operands: Expression) -> Expression:
-        var = getattr(self.native, operation)(*(operand._var for operand in operands))
-        return Expression(self, var)
+    def apply(self, name: str, *operands: _Operand) -> Expression:
+        """The operation `name` of the engine applied to `operands`."""
+        nodes = [self.lift(operand)._node for operand in operands]
+        return Expression(self, self.native.apply(name, *nodes))
 
 
 class Expression:
@@ -78,32 +63,34 @@ class Expression:
     expression standing for the point, and records the operations applied
     to it; NumPy arrays and numbers are constants. Expressions support:
 
-    - the operators ``+``, ``-``, ``*``, ``/``, ``**`` and ``@``, the
-      attributes ``T``, ``shape`` and ``ndim``, and the methods ``sum``,
-      ``dot``, ``trace`` and ``transpose``;
-    - indexing by integers: ``x[i]``, ``X[i, j]``, the rows ``X[i]`` and
-      the columns ``X[:, j]``;
-    - the NumPy functions ``exp``, ``log``, ``sqrt``, ``sin``, ``cos`` and
-      ``abs`` of scalars, and ``square``, ``matmul``, ``dot``, ``vdot``,
-      ``sum``, ``trace``, ``transpose`` and ``linalg.norm``.
+    - the operators ``+``, ``-``, ``*``, ``/`` and ``**``, entry-wise
+      between arrays of the same shape or with a scalar, and ``@``;
+    - the NumPy functions ``negative``, ``absolute``, ``square``, ``sqrt``,
+      ``exp``, ``expm1``, ``log``, ``log1p``, ``sin``, ``cos``, ``tanh``,
+      ``add``, ``subtract``, ``multiply``, ``divide``, ``power``,
+      ``maximum``, ``minimum`` and ``logaddexp``, entry-wise; ``matmul``,
+      ``dot``, ``vdot``, ``outer``, ``trace``, ``transpose`` and
+      ``linalg.norm``; ``sum`` and ``mean``, of all the entries or along an
+      axis of a matrix;
+    - the attributes ``T``, ``shape`` and ``ndim`` and the methods ``sum``,
+      ``mean``, ``dot``, ``trace`` and ``transpose``;
+    - indexing by integers: ``x[i]``, ``X[i, j]``, the rows ``X[i]`` and the
+      columns ``X[:, j]``.
 
-    Arrays add and subtract with arrays of the same shape and with
-    scalars; they are multiplied and divided by scalars, and vectors are
-    also multiplied entry-wise, which gives their powers by positive
-    integers. The value of an expression is unknown while tracing: the
-    cost function cannot branch on it.
+    The value of an expression is unknown while tracing: the cost function
+    cannot branch on it.
     """
 
-    __slots__ = ("_graph", "_var", "shape")
+    __slots__ = ("_graph", "_node", "shape")
     __module__ = "riemannopt"
 
     shape: tuple[int, ...]
     """The shape of the value, as a NumPy shape."""
 
-    def __init__(self, graph: _Graph, var: _Var) -> None:
+    def __init__(self, graph: _Graph, node: _native.Node) -> None:
         self._graph = graph
-        self._var = var
-        self.shape = var.shape
+        self._node = node
+        self.shape = node.shape
 
     @property
     def ndim(self) -> int:
@@ -121,28 +108,28 @@ class Expression:
     # ── Arithmetic ──────────────────────────────────────────────────
 
     def __add__(self, other: _Operand) -> Expression:
-        return _add(self, other)
+        return self._graph.apply("add", self, other)
 
     def __radd__(self, other: _Operand) -> Expression:
-        return _add(other, self)
+        return self._graph.apply("add", other, self)
 
     def __sub__(self, other: _Operand) -> Expression:
-        return _add(self, other, subtract=True)
+        return self._graph.apply("subtract", self, other)
 
     def __rsub__(self, other: _Operand) -> Expression:
-        return _add(other, self, subtract=True)
+        return self._graph.apply("subtract", other, self)
 
     def __mul__(self, other: _Operand) -> Expression:
-        return _multiply(self, other)
+        return self._graph.apply("multiply", self, other)
 
     def __rmul__(self, other: _Operand) -> Expression:
-        return _multiply(other, self)
+        return self._graph.apply("multiply", other, self)
 
     def __truediv__(self, other: _Operand) -> Expression:
-        return _divide(self, other)
+        return self._graph.apply("divide", self, other)
 
     def __rtruediv__(self, other: _Operand) -> Expression:
-        return _divide(other, self)
+        return self._graph.apply("divide", other, self)
 
     def __pow__(self, other: _Operand) -> Expression:
         return _power(self, other)
@@ -157,19 +144,23 @@ class Expression:
         return _matmul(other, self)
 
     def __neg__(self) -> Expression:
-        return self._graph.apply(f"neg_{_SUFFIX[self.ndim]}", self)
+        return self._graph.apply("negative", self)
 
     def __pos__(self) -> Expression:
         return self
 
     def __abs__(self) -> Expression:
-        return _scalar_function("abs", "abs_s", self)
+        return self._graph.apply("absolute", self)
 
     # ── NumPy methods ───────────────────────────────────────────────
 
-    def sum(self) -> Expression:
-        """The sum of the entries."""
-        return _sum(self)
+    def sum(self, axis: int | None = None) -> Expression:
+        """The sum of the entries, or along an axis of a matrix."""
+        return _sum(self, axis)
+
+    def mean(self, axis: int | None = None) -> Expression:
+        """The mean of the entries, or along an axis of a matrix."""
+        return _mean(self, axis)
 
     def dot(self, other: _Operand) -> Expression:
         """The product of linear algebra, as ``np.dot``."""
@@ -194,21 +185,21 @@ class Expression:
         return (self[i] for i in range(len(self)))
 
     def __getitem__(self, key: object) -> Expression:
-        graph = self._graph
+        native, node = self._graph.native, self._node
         if self.ndim == 0:
             raise IndexError("a scalar cannot be indexed")
         if self.ndim == 1:
-            return graph.apply("dot", self, graph.lift(_basis(self.shape[0], key)))
+            return Expression(self._graph, native.element(node, _index(key, self.shape[0], 0)))
         rows, cols = self.shape
         row, col = key if isinstance(key, tuple) and len(key) == 2 else (key, slice(None))
+        if _is_full(row) and _is_full(col):
+            return self
         if _is_full(col):
-            if _is_full(row):
-                return self
-            # The row i is Xᵀeᵢ.
-            transposed = graph.apply("transpose_m", self)
-            return graph.apply("mat_vec", transposed, graph.lift(_basis(rows, row)))
-        column = graph.apply("mat_vec", self, graph.lift(_basis(cols, col)))
-        return column if _is_full(row) else column[row]
+            return Expression(self._graph, native.row(node, _index(row, rows, 0)))
+        j = _index(col, cols, 1)
+        if _is_full(row):
+            return Expression(self._graph, native.column(node, j))
+        return Expression(self._graph, native.matrix_element(node, _index(row, rows, 0), j))
 
     # ── Values, unknown while tracing ───────────────────────────────
 
@@ -230,10 +221,15 @@ class Expression:
     # ── NumPy protocols ─────────────────────────────────────────────
 
     def __array_ufunc__(self, ufunc: np.ufunc, method: str, *inputs: Any, **kwargs: Any) -> Any:
-        function = _UFUNCS.get(ufunc)
-        if method != "__call__" or kwargs or function is None:
+        if method != "__call__" or kwargs:
             return NotImplemented
-        return function(*inputs)
+        if ufunc is np.matmul:
+            return _matmul(*inputs)
+        if ufunc is np.positive:
+            return inputs[0]
+        if ufunc.__name__ not in _native.OPERATIONS:
+            raise TypeError(f"np.{ufunc.__name__} is not supported by traced cost functions")
+        return self._graph.apply(ufunc.__name__, *inputs)
 
     def __array_function__(
         self,
@@ -261,10 +257,10 @@ def trace(cost: Callable[[Expression], object], shape: tuple[int, ...]) -> _nati
             "the cost function must return a value computed from its argument, "
             f"got {type(loss).__name__}"
         )
-    if not isinstance(loss._var, _native.ScalarVar):
+    if loss.shape != ():
         raise ValueError(f"the cost function must return a scalar, got shape {loss.shape}")
     name = getattr(cost, "__qualname__", type(cost).__name__)
-    return graph.native.build_problem(loss._var, name)
+    return graph.native.build_problem(loss._node, name)
 
 
 # ── Operations ──────────────────────────────────────────────────────────
@@ -279,154 +275,71 @@ def _shape(value: _Operand) -> tuple[int, ...]:
     return value.shape if isinstance(value, Expression) else np.shape(value)
 
 
-def _constant(scalar: ArrayLike) -> float:
-    """The value of a constant scalar."""
-    return float(np.asarray(scalar, dtype=np.float64))
-
-
-def _mismatch(a: _Operand, b: _Operand) -> ValueError:
-    return ValueError(
-        f"operands of shapes {_shape(a)} and {_shape(b)}: arrays combine entry-wise "
-        "with arrays of the same shape and with scalars"
-    )
-
-
-def _fill(graph: _Graph, scalar: _Operand, shape: tuple[int, ...]) -> Expression:
-    """The array of `shape` whose entries are all `scalar`."""
-    if isinstance(scalar, Expression):
-        return _scale(scalar, graph.lift(np.ones(shape)))
-    return graph.lift(np.full(shape, scalar, dtype=np.float64))
-
-
-def _scale(scalar: Expression, array: Expression) -> Expression:
-    return scalar._graph.apply(f"scale_{_SUFFIX[array.ndim]}", scalar, array)
-
-
-def _add(a: _Operand, b: _Operand, *, subtract: bool = False) -> Expression:
-    graph = _graph(a, b)
-    if _shape(a) != _shape(b):
-        if _shape(a) == ():
-            a = _fill(graph, a, _shape(b))
-        elif _shape(b) == ():
-            b = _fill(graph, b, _shape(a))
-        else:
-            raise _mismatch(a, b)
-    x, y = graph.lift(a), graph.lift(b)
-    return graph.apply(f"{'sub' if subtract else 'add'}_{_SUFFIX[x.ndim]}", x, y)
-
-
-def _subtract(a: _Operand, b: _Operand) -> Expression:
-    return _add(a, b, subtract=True)
-
-
-def _multiply(a: _Operand, b: _Operand) -> Expression:
-    graph = _graph(a, b)
-    if _shape(a) != _shape(b) and () not in (_shape(a), _shape(b)):
-        raise _mismatch(a, b)
-    if len(_shape(a)) == 2 and len(_shape(b)) == 2:
-        raise TypeError(
-            "the entry-wise product of matrices is not supported: "
-            "np.vdot(X, Y) is the sum of its entries"
-        )
-    x, y = graph.lift(a), graph.lift(b)
-    if x.ndim == 0 and y.ndim == 0:
-        return graph.apply("mul_s", x, y)
-    if x.ndim == 0:
-        return _scale(x, y)
-    if y.ndim == 0:
-        return _scale(y, x)
-    return graph.apply("component_mul_v", x, y)
-
-
-def _divide(a: _Operand, b: _Operand) -> Expression:
-    graph = _graph(a, b)
-    if _shape(b) != ():
-        raise TypeError("division by an array is not supported, only by a scalar")
-    x = graph.lift(a)
-    if x.ndim == 0:
-        return graph.apply("div_s", x, graph.lift(b))
-    if isinstance(b, Expression):
-        return _scale(graph.apply("div_s", graph.lift(1.0), b), x)
-    return _scale(graph.lift(1.0 / _constant(b)), x)
+def _is_two(value: _Operand) -> bool:
+    """Whether `value` is the constant 2."""
+    return not isinstance(value, Expression) and np.shape(value) == () and value == 2
 
 
 def _power(a: _Operand, b: _Operand) -> Expression:
-    graph = _graph(a, b)
-    if _shape(b) != ():
-        raise TypeError("powers with an array exponent are not supported")
-    if _shape(a) == ():
-        return graph.apply("pow_s", graph.lift(a), graph.lift(b))
-    exponent = None if isinstance(b, Expression) else _constant(b)
-    if exponent is None or not exponent.is_integer() or exponent < 1:
-        raise TypeError(
-            "the powers of arrays are entry-wise products: "
-            "their exponent must be a positive integer constant"
-        )
-    x = graph.lift(a)
-    result = x
-    for _ in range(int(exponent) - 1):
-        result = _multiply(result, x)
-    return result
+    # x² is recorded as a square, one product per entry.
+    if _is_two(b):
+        return _graph(a).apply("square", a)
+    return _graph(a, b).apply("power", a, b)
 
 
 def _matmul(a: _Operand, b: _Operand) -> Expression:
     graph = _graph(a, b)
-    shape_a, shape_b = _shape(a), _shape(b)
-    if not shape_a or not shape_b:
-        raise ValueError("matmul: the operands must be vectors or matrices, use * for scalars")
-    if shape_a[-1] != shape_b[0]:
-        raise ValueError(
-            f"matmul: shapes {shape_a} and {shape_b} are not aligned: "
-            f"{shape_a[-1]} (dim {len(shape_a) - 1}) != {shape_b[0]} (dim 0)"
-        )
-    if len(shape_a) == 1 and len(shape_b) == 2:
-        # vᵀB = Bᵀv: a constant B is transposed while tracing.
-        if isinstance(b, Expression):
-            transposed = graph.apply("transpose_m", b)
-        else:
-            transposed = graph.lift(np.transpose(np.asarray(b, dtype=np.float64)))
-        return graph.apply("mat_vec", transposed, graph.lift(a))
-    x, y = graph.lift(a), graph.lift(b)
-    operation = {(1, 1): "dot", (2, 1): "mat_vec", (2, 2): "mat_mul"}[(x.ndim, y.ndim)]
-    return graph.apply(operation, x, y)
+    match len(_shape(a)), len(_shape(b)):
+        case (1, 1):
+            return graph.apply("dot", a, b)
+        case (2, 1):
+            return graph.apply("mat_vec", a, b)
+        case (1, 2):
+            # vᵀB = Bᵀv
+            return graph.apply("mat_t_vec", b, a)
+        case (2, 2):
+            return graph.apply("matmul", a, b)
+        case _:
+            raise ValueError("matmul: the operands must be vectors or matrices, use * for scalars")
 
 
 def _dot(a: _Operand, b: _Operand) -> Expression:
     if _shape(a) == () or _shape(b) == ():
-        return _multiply(a, b)
+        return _graph(a, b).apply("multiply", a, b)
     return _matmul(a, b)
 
 
 def _vdot(a: _Operand, b: _Operand) -> Expression:
-    graph = _graph(a, b)
-    if _shape(a) != _shape(b) or not _shape(a):
-        raise ValueError(
-            f"vdot: the operands must be arrays of the same shape, got {_shape(a)} and {_shape(b)}"
-        )
-    x, y = graph.lift(a), graph.lift(b)
-    return graph.apply("dot" if x.ndim == 1 else "frob_dot", x, y)
+    return _graph(a, b).apply("dot", a, b)
 
 
-def _scalar_function(name: str, operation: str, x: Expression) -> Expression:
-    if x.ndim:
-        raise TypeError(
-            f"{name} applies to scalars only: entry-wise functions of arrays are not supported"
-        )
-    return x._graph.apply(operation, x)
+def _outer(a: _Operand, b: _Operand) -> Expression:
+    return _graph(a, b).apply("outer", a, b)
 
 
-def _square(x: Expression) -> Expression:
-    return _multiply(x, x)
+def _axis(x: Expression, axis: int | None, name: str) -> int | None:
+    """`axis` as 0 or 1 for a matrix; None for all the entries."""
+    if axis is None or (x.ndim == 1 and axis in (0, -1)):
+        return None
+    if x.ndim == 2 and axis in (0, 1, -1, -2):
+        return axis % 2
+    raise TypeError(f"{name}: the axis must be None, or 0 or 1 for a matrix, got {axis}")
 
 
-def _sum(x: Expression, axis: None = None) -> Expression:
-    if axis is not None:
-        raise TypeError("sum: only the sum of all the entries is supported")
-    if x.ndim == 0:
-        return x
-    if x.ndim == 1:
-        return x._graph.apply("sum_v", x)
-    return x._graph.apply("frob_dot", x, x._graph.lift(np.ones(x.shape)))
+def _sum(x: Expression, axis: int | None = None) -> Expression:
+    match _axis(x, axis, "sum"):
+        case None:
+            return x._graph.apply("sum", x)
+        case 0:
+            return x._graph.apply("column_sums", x)
+        case _:
+            return x._graph.apply("row_sums", x)
+
+
+def _mean(x: Expression, axis: int | None = None) -> Expression:
+    axis = _axis(x, axis, "mean")
+    count = int(np.prod(x.shape)) if axis is None else x.shape[axis]
+    return x._graph.apply("divide", _sum(x, axis), float(count))
 
 
 def _trace(x: Expression) -> Expression:
@@ -434,37 +347,31 @@ def _trace(x: Expression) -> Expression:
         raise ValueError(f"trace: the operand must be a matrix, got shape {x.shape}")
     rows, cols = x.shape
     if rows == cols:
-        return x._graph.apply("trace_m", x)
-    return x._graph.apply("frob_dot", x, x._graph.lift(np.eye(rows, cols)))
+        return x._graph.apply("trace", x)
+    return x._graph.apply("dot", x, np.eye(rows, cols))
 
 
 def _transpose(x: Expression) -> Expression:
-    return x._graph.apply("transpose_m", x) if x.ndim == 2 else x
+    return x._graph.apply("transpose", x) if x.ndim == 2 else x
 
 
 def _norm(x: Expression, ord: None = None) -> Expression:
     if ord is not None:
         raise TypeError("norm: only the Euclidean and Frobenius norms are supported")
-    if x.ndim == 0:
-        return _scalar_function("abs", "abs_s", x)
-    if x.ndim == 1:
-        return x._graph.apply("norm_v", x)
-    return x._graph.apply("sqrt_s", x._graph.apply("frob_dot", x, x))
+    return x._graph.apply("norm", x)
 
 
-def _basis(n: int, index: object) -> NDArray[np.float64]:
-    """The vector eᵢ of ℝⁿ for the integer `index`, negative from the end."""
-    if isinstance(index, slice):
+def _index(key: object, size: int, axis: int) -> int:
+    """The integer `key` as an index in [0, size), negative from the end."""
+    if isinstance(key, slice):
         raise TypeError("expressions are indexed by integers and full slices ':' only")
     try:
-        i = operator.index(index)  # type: ignore[arg-type]
+        i = operator.index(key)  # type: ignore[arg-type]
     except TypeError:
         raise TypeError("expressions are indexed by integers and full slices ':' only") from None
-    if not -n <= i < n:
-        raise IndexError(f"index {i} is out of bounds for size {n}")
-    e = np.zeros(n)
-    e[i] = 1.0
-    return e
+    if not -size <= i < size:
+        raise IndexError(f"index {i} is out of bounds for axis {axis} with size {size}")
+    return i % size
 
 
 def _is_full(key: object) -> bool:
@@ -472,35 +379,23 @@ def _is_full(key: object) -> bool:
     return isinstance(key, slice) and key == slice(None)
 
 
-def _ufunc_of_scalars(name: str, operation: str) -> Callable[[Expression], Expression]:
-    return lambda x: _scalar_function(f"np.{name}", operation, x)
+def _shape_of(x: Expression) -> tuple[int, ...]:
+    return x.shape
 
 
-_UFUNCS: dict[np.ufunc, Callable[..., Expression]] = {
-    np.add: _add,
-    np.subtract: _subtract,
-    np.multiply: _multiply,
-    np.true_divide: _divide,
-    np.power: _power,
-    np.matmul: _matmul,
-    np.negative: operator.neg,
-    np.positive: operator.pos,
-    np.square: _square,
-    np.absolute: _ufunc_of_scalars("abs", "abs_s"),
-    np.exp: _ufunc_of_scalars("exp", "exp_s"),
-    np.log: _ufunc_of_scalars("log", "log_s"),
-    np.sqrt: _ufunc_of_scalars("sqrt", "sqrt_s"),
-    np.sin: _ufunc_of_scalars("sin", "sin_s"),
-    np.cos: _ufunc_of_scalars("cos", "cos_s"),
-}
+def _ndim_of(x: Expression) -> int:
+    return x.ndim
+
 
 _FUNCTIONS: dict[Callable[..., Any], Callable[..., Any]] = {
     np.dot: _dot,
     np.vdot: _vdot,
+    np.outer: _outer,
     np.sum: _sum,
+    np.mean: _mean,
     np.trace: _trace,
     np.transpose: _transpose,
     np.linalg.norm: _norm,
-    np.shape: lambda x: x.shape,
-    np.ndim: lambda x: x.ndim,
+    np.shape: _shape_of,
+    np.ndim: _ndim_of,
 }

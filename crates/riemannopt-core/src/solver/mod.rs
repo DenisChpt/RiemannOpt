@@ -8,7 +8,7 @@
 //! |---|---|---|
 //! | [`SGD`] | 1 | fixed step schedule, optional momentum |
 //! | [`Adam`] | 1 | adaptive step (Bécigneul & Ganea, 2019) |
-//! | [`ConjugateGradient`] | 1 | Armijo backtracking |
+//! | [`ConjugateGradient`] | 1 | Hager–Zhang line search (approximate Wolfe) |
 //! | [`LBFGS`] | quasi-Newton | strong Wolfe line search |
 //! | [`Newton`] | 2 | truncated CG + Armijo backtracking |
 //! | [`TrustRegion`] | 2 | Steihaug–Toint truncated CG |
@@ -59,6 +59,7 @@ pub mod trust_region;
 pub use adam::{Adam, AdamConfig};
 pub use conjugate_gradient::{CGConfig, ConjugateGradient};
 pub use lbfgs::{LBFGS, LBFGSConfig};
+pub use line_search::HagerZhangLineSearch;
 pub use newton::{Newton, NewtonConfig};
 pub use sgd::{MomentumMethod, SGD, SGDConfig};
 pub use trust_region::{TrustRegion, TrustRegionConfig};

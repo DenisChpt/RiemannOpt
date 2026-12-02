@@ -1,234 +1,99 @@
-//! Flat tape (Wengert list) of operations.
-//!
-//! The tape stores **no mathematical data** — only a dense array of [`Op`]
-//! enums whose fields are `u32` indices into the [`BufferPool`](crate::pool::BufferPool).
-//! This keeps the tape cache-friendly and allows the CPU's branch predictor
-//! to prefetch the next instruction efficiently.
+//! The tape: the instructions of a recording, and which values they make
+//! depend on the inputs.
 
-/// A single recorded operation.
-///
-/// Every variant stores only `u32` pool indices.  The `out` field always
-/// refers to a *freshly allocated* slot (never aliased with an input),
-/// which is enforced by `debug_assert_ne!` in the backward pass.
-#[derive(Copy, Clone, Debug)]
-pub enum Op {
-	// ── Scalar ← Scalar × Scalar ─────────────────────────────────────
-	AddS {
-		a: u32,
-		b: u32,
-		out: u32,
-	},
-	SubS {
-		a: u32,
-		b: u32,
-		out: u32,
-	},
-	MulS {
-		a: u32,
-		b: u32,
-		out: u32,
-	},
-	DivS {
-		a: u32,
-		b: u32,
-		out: u32,
-	},
-	PowS {
-		base: u32,
-		exp: u32,
-		out: u32,
-	},
+use crate::operation::Operation;
+use crate::var::{Kind, Var};
 
-	// ── Scalar ← Scalar (unary) ──────────────────────────────────────
-	NegS {
-		a: u32,
-		out: u32,
-	},
-	ExpS {
-		a: u32,
-		out: u32,
-	},
-	LogS {
-		a: u32,
-		out: u32,
-	},
-	SqrtS {
-		a: u32,
-		out: u32,
-	},
-	SinS {
-		a: u32,
-		out: u32,
-	},
-	CosS {
-		a: u32,
-		out: u32,
-	},
-	AbsS {
-		a: u32,
-		out: u32,
-	},
-
-	// ── Vector ← Vector × Vector ─────────────────────────────────────
-	AddV {
-		a: u32,
-		b: u32,
-		out: u32,
-	},
-	SubV {
-		a: u32,
-		b: u32,
-		out: u32,
-	},
-	ComponentMulV {
-		a: u32,
-		b: u32,
-		out: u32,
-	},
-
-	// ── Vector ← Vector (unary) ──────────────────────────────────────
-	NegV {
-		a: u32,
-		out: u32,
-	},
-
-	// ── Vector ← Scalar × Vector ─────────────────────────────────────
-	ScaleV {
-		s: u32,
-		v: u32,
-		out: u32,
-	},
-
-	// ── Scalar ← Vector (reductions) ─────────────────────────────────
-	DotV {
-		a: u32,
-		b: u32,
-		out: u32,
-	},
-	NormV {
-		v: u32,
-		out: u32,
-	},
-	NormSqV {
-		v: u32,
-		out: u32,
-	},
-	SumV {
-		v: u32,
-		out: u32,
-	},
-
-	// ── Matrix ← Matrix × Matrix ─────────────────────────────────────
-	AddM {
-		a: u32,
-		b: u32,
-		out: u32,
-	},
-	SubM {
-		a: u32,
-		b: u32,
-		out: u32,
-	},
-	MatMul {
-		a: u32,
-		b: u32,
-		out: u32,
-	},
-
-	// ── Matrix ← Matrix (unary) ──────────────────────────────────────
-	NegM {
-		a: u32,
-		out: u32,
-	},
-	TransposeM {
-		a: u32,
-		out: u32,
-	},
-
-	// ── Matrix ← Scalar × Matrix ─────────────────────────────────────
-	ScaleM {
-		s: u32,
-		m: u32,
-		out: u32,
-	},
-
-	// ── Vector ← Matrix × Vector ─────────────────────────────────────
-	MatVec {
-		m: u32,
-		v: u32,
-		out: u32,
-	},
-
-	// ── Scalar ← Matrix (reductions) ─────────────────────────────────
-	TraceM {
-		m: u32,
-		out: u32,
-	},
-	FrobDotM {
-		a: u32,
-		b: u32,
-		out: u32,
-	},
-
-	// ── Fused operators ──────────────────────────────────────────────
-	/// out = A·x + b  (linear layer / affine transform)
-	LinearLayer {
-		a: u32,
-		x: u32,
-		b: u32,
-		out: u32,
-	},
-	/// out = xᵀ·A·x  (quadratic form); `ax` holds A·x for the backward pass
-	QuadForm {
-		x: u32,
-		a: u32,
-		ax: u32,
-		out: u32,
-	},
+/// An operation applied to recorded values, writing a new one.
+#[derive(Clone, Copy, Debug)]
+pub struct Instruction {
+	pub operation: Operation,
+	/// The operands; only the first `operation.arity()` are meaningful.
+	pub operands: [Var; 2],
+	pub out: Var,
 }
 
-// Compile-time size guard: keep Op ≤ 24 bytes for cache friendliness.
-const _: () = assert!(
-	std::mem::size_of::<Op>() <= 24,
-	"Op enum exceeds 24 bytes — consider shrinking variants"
-);
-
-/// A flat list of [`Op`]s recorded during the forward pass.
-///
-/// After the first iteration the internal `Vec` has enough capacity
-/// and `clear()` reuses it — zero allocation in steady state.
-pub struct Tape {
-	ops: Vec<Op>,
+impl Instruction {
+	/// The operands of the operation.
+	pub fn operands(&self) -> &[Var] {
+		&self.operands[..self.operation.arity()]
+	}
 }
 
-impl Tape {
-	/// Creates an empty tape.
-	#[inline]
+/// Whether each slot holds an active value, one that depends on an input.
+///
+/// The lengths of its arenas are the numbers of slots of the recording.
+/// Only active values are differentiated: the adjoints of constants and of
+/// values computed from constants alone are never computed.
+#[derive(Clone, Debug, Default)]
+pub struct Activity {
+	scalars: Vec<bool>,
+	vectors: Vec<bool>,
+	matrices: Vec<bool>,
+}
+
+impl Activity {
 	pub const fn new() -> Self {
-		Self { ops: Vec::new() }
+		Self {
+			scalars: Vec::new(),
+			vectors: Vec::new(),
+			matrices: Vec::new(),
+		}
 	}
 
-	/// Appends an operation.
-	#[inline]
-	pub fn push(&mut self, op: Op) {
-		self.ops.push(op);
+	const fn arena(&self, kind: Kind) -> &Vec<bool> {
+		match kind {
+			Kind::Scalar => &self.scalars,
+			Kind::Vector => &self.vectors,
+			Kind::Matrix => &self.matrices,
+		}
 	}
 
-	/// Returns the recorded operations as a slice.
-	#[inline]
-	pub fn ops(&self) -> &[Op] {
-		&self.ops
+	const fn arena_mut(&mut self, kind: Kind) -> &mut Vec<bool> {
+		match kind {
+			Kind::Scalar => &mut self.scalars,
+			Kind::Vector => &mut self.vectors,
+			Kind::Matrix => &mut self.matrices,
+		}
 	}
 
-	/// Clears all operations, retaining allocated capacity.
-	#[inline]
+	/// Whether `var` holds an active value.
+	pub fn is_active(&self, var: Var) -> bool {
+		self.arena(var.kind())[var.index()]
+	}
+
+	/// The number of slots of `kind`.
+	pub const fn len(&self, kind: Kind) -> usize {
+		self.arena(kind).len()
+	}
+
+	/// Adds a slot of `kind`, and returns its variable.
+	pub fn push(&mut self, kind: Kind, active: bool) -> Var {
+		let arena = self.arena_mut(kind);
+		let index = u32::try_from(arena.len()).expect("an arena holds at most 2³² slots");
+		arena.push(active);
+		Var::new(kind, index)
+	}
+
+	/// Every active slot.
+	pub fn active(&self) -> impl Iterator<Item = Var> + '_ {
+		[Kind::Scalar, Kind::Vector, Kind::Matrix]
+			.into_iter()
+			.flat_map(move |kind| {
+				self.arena(kind)
+					.iter()
+					.enumerate()
+					.filter(|&(_, &active)| active)
+					.map(move |(i, _)| {
+						Var::new(kind, u32::try_from(i).expect("fewer than 2³² slots"))
+					})
+			})
+	}
+
+	/// Removes every slot, keeping the capacity.
 	pub fn clear(&mut self) {
-		self.ops.clear();
-	}
-}
-
-impl Default for Tape {
-	fn default() -> Self {
-		Self::new()
+		self.scalars.clear();
+		self.vectors.clear();
+		self.matrices.clear();
 	}
 }
