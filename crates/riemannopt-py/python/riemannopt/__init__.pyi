@@ -1,20 +1,24 @@
 """Type stubs for riemannopt."""
 
-from typing import final
+from typing import Literal, TypeAlias, final
 
 import numpy as np
-from numpy.typing import NDArray
+from numpy.typing import ArrayLike, NDArray
+from typing_extensions import disjoint_base
 
 _Array = NDArray[np.float64]
 
 __all__ = [
-    "CG",
     "LBFGS",
     "SGD",
     "AdSession",
     "Adam",
+    "ConjugateGradient",
+    "JacobiPreconditioner",
+    "LBFGSPreconditioner",
     "Manifold",
     "MatrixVar",
+    "Newton",
     "Preconditioner",
     "Problem",
     "ScalarVar",
@@ -60,24 +64,50 @@ def oblique(n: int, p: int) -> Manifold: ...
 
 # ── Solvers ───────────────────────────────────────────────────────────
 
-@final
+@disjoint_base
 class Solver: ...
 
-def SGD(
-    learning_rate: float = 0.01,
-    momentum: float = 0.0,
-    nesterov: bool = False,
-    gradient_clip: float | None = None,
-) -> Solver: ...
-def Adam(
-    learning_rate: float = 0.001,
-    beta1: float = 0.9,
-    beta2: float = 0.999,
-    epsilon: float = 1e-8,
-) -> Solver: ...
-def LBFGS(memory: int = 10) -> Solver: ...
-def CG() -> Solver: ...
-def TrustRegion() -> Solver: ...
+@final
+class SGD(Solver):
+    def __new__(
+        cls,
+        learning_rate: float = 0.01,
+        momentum: float = 0.0,
+        nesterov: bool = False,
+        gradient_clip: float | None = None,
+    ) -> SGD: ...
+
+@final
+class Adam(Solver):
+    def __new__(
+        cls,
+        learning_rate: float = 0.001,
+        beta1: float = 0.9,
+        beta2: float = 0.999,
+        epsilon: float = 1e-8,
+        amsgrad: bool = False,
+        gradient_clip: float | None = None,
+    ) -> Adam: ...
+
+@final
+class LBFGS(Solver):
+    def __new__(cls, memory: int = 10) -> LBFGS: ...
+
+_BetaRule: TypeAlias = Literal[
+    "fletcher-reeves", "polak-ribiere", "hestenes-stiefel", "dai-yuan", "hager-zhang", "liu-storey"
+]
+
+@final
+class ConjugateGradient(Solver):
+    def __new__(cls, beta_rule: _BetaRule = "hestenes-stiefel") -> ConjugateGradient: ...
+
+@final
+class TrustRegion(Solver):
+    def __new__(cls) -> TrustRegion: ...
+
+@final
+class Newton(Solver):
+    def __new__(cls) -> Newton: ...
 
 # ── Automatic differentiation ─────────────────────────────────────────
 
@@ -158,14 +188,18 @@ def procrustes(a: _Array, b: _Array) -> Problem: ...
 
 # ── Preconditioners ───────────────────────────────────────────────────
 
+@disjoint_base
+class Preconditioner: ...
+
 @final
-class Preconditioner:
-    @staticmethod
-    def identity() -> Preconditioner: ...
-    @staticmethod
-    def lbfgs(memory: int = 10, initial_scale: float | None = None) -> Preconditioner: ...
-    @staticmethod
-    def jacobi(diagonal: _Array, floor: float = 1e-12) -> Preconditioner: ...
+class JacobiPreconditioner(Preconditioner):
+    def __new__(cls, diagonal: ArrayLike, floor: float = 1e-12) -> JacobiPreconditioner: ...
+
+@final
+class LBFGSPreconditioner(Preconditioner):
+    def __new__(
+        cls, memory: int = 10, initial_scale: float | None = None
+    ) -> LBFGSPreconditioner: ...
 
 # ── Results and stopping criteria ─────────────────────────────────────
 

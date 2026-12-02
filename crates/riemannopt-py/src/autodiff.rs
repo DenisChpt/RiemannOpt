@@ -274,7 +274,6 @@ impl CompiledGraph {
 		let input = match shape {
 			Shape::Vector(n) => Var::V(session.input_vector(&Vec64::zeros(n))),
 			Shape::Matrix(rows, cols) => Var::M(session.input_matrix(&Mat64::zeros(rows, cols))),
-			Shape::Scalar => unreachable!("inputs are vectors or matrices"),
 		};
 		let mut vars = Vec::with_capacity(graph.nodes.len());
 		for node in &graph.nodes {
@@ -755,7 +754,7 @@ impl PyAdSession {
 		let graph = self.compile(loss)?;
 		match graph.input_shape() {
 			Shape::Vector(_) => Ok(PyProblem::autodiff_vector(graph)),
-			shape => Err(value_error(format!(
+			shape @ Shape::Matrix(..) => Err(value_error(format!(
 				"the input has shape {shape}: use build_matrix_problem"
 			))),
 		}
@@ -766,7 +765,7 @@ impl PyAdSession {
 		let graph = self.compile(loss)?;
 		match graph.input_shape() {
 			Shape::Matrix(..) => Ok(PyProblem::autodiff_matrix(graph)),
-			shape => Err(value_error(format!(
+			shape @ Shape::Vector(_) => Err(value_error(format!(
 				"the input has shape {shape}: use build_vector_problem"
 			))),
 		}

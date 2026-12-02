@@ -142,7 +142,6 @@ impl PyManifold {
 	#[getter]
 	fn point_shape<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
 		match self.inner.point_shape() {
-			Shape::Scalar => Ok(PyTuple::empty(py)),
 			Shape::Vector(n) => PyTuple::new(py, [n]),
 			Shape::Matrix(rows, cols) => PyTuple::new(py, [rows, cols]),
 		}

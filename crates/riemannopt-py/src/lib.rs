@@ -46,11 +46,12 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 	// Solvers
 	m.add_class::<solver::PySolver>()?;
-	m.add_function(wrap_pyfunction!(solver::sgd, m)?)?;
-	m.add_function(wrap_pyfunction!(solver::adam, m)?)?;
-	m.add_function(wrap_pyfunction!(solver::lbfgs, m)?)?;
-	m.add_function(wrap_pyfunction!(solver::cg, m)?)?;
-	m.add_function(wrap_pyfunction!(solver::trust_region, m)?)?;
+	m.add_class::<solver::PySgd>()?;
+	m.add_class::<solver::PyAdam>()?;
+	m.add_class::<solver::PyLbfgs>()?;
+	m.add_class::<solver::PyConjugateGradient>()?;
+	m.add_class::<solver::PyTrustRegion>()?;
+	m.add_class::<solver::PyNewton>()?;
 
 	// AutoDiff
 	m.add_class::<autodiff::PyAdSession>()?;
@@ -68,6 +69,8 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 	// Preconditioner
 	m.add_class::<preconditioner::PyPreconditioner>()?;
+	m.add_class::<preconditioner::PyJacobiPreconditioner>()?;
+	m.add_class::<preconditioner::PyLbfgsPreconditioner>()?;
 
 	// Result + Stopping
 	m.add_class::<result::PySolverResult>()?;
