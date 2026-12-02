@@ -16,7 +16,6 @@ from support import (
     evaluate,
     norm,
     orthonormal,
-    stop_after,
     symmetric_with_spectrum,
     unit_columns,
 )
@@ -39,7 +38,9 @@ class Reference:
 def rayleigh_quotient(rng: np.random.Generator, shape: tuple[int, ...]) -> Reference:
     """f(x) = xᵀAx, ∇f = (A + Aᵀ)x."""
     a = rng.standard_normal((shape[0], shape[0]))
-    return Reference(ro.rayleigh_quotient(a), lambda x: float(x @ a @ x), lambda x: (a + a.T) @ x)
+    return Reference(
+        ro.problems.RayleighQuotient(a), lambda x: float(x @ a @ x), lambda x: (a + a.T) @ x
+    )
 
 
 def quadratic_cost(rng: np.random.Generator, shape: tuple[int, ...]) -> Reference:
@@ -47,7 +48,7 @@ def quadratic_cost(rng: np.random.Generator, shape: tuple[int, ...]) -> Referenc
     a = rng.standard_normal((shape[0], shape[0]))
     b = rng.standard_normal(shape[0])
     return Reference(
-        ro.quadratic_cost(a, b, 0.7),
+        ro.problems.QuadraticCost(a, b, 0.7),
         lambda x: float(x @ a @ x / 2 + b @ x + 0.7),
         lambda x: (a + a.T) @ x / 2 + b,
     )
@@ -66,14 +67,16 @@ def rosenbrock(rng: np.random.Generator, shape: tuple[int, ...]) -> Reference:
         g[1:] += 200 * r
         return g
 
-    return Reference(ro.rosenbrock(), cost, gradient)
+    return Reference(ro.problems.Rosenbrock(), cost, gradient)
 
 
 def brockett_cost(rng: np.random.Generator, shape: tuple[int, ...]) -> Reference:
     """f(X) = −tr(XᵀAX), ∇f = −(A + Aᵀ)X."""
     a = rng.standard_normal((shape[0], shape[0]))
     return Reference(
-        ro.brockett_cost(a), lambda x: -float(np.trace(x.T @ a @ x)), lambda x: -(a + a.T) @ x
+        ro.problems.BrockettCost(a),
+        lambda x: -float(np.trace(x.T @ a @ x)),
+        lambda x: -(a + a.T) @ x,
     )
 
 
@@ -82,7 +85,7 @@ def procrustes(rng: np.random.Generator, shape: tuple[int, ...]) -> Reference:
     a = rng.standard_normal((7, shape[0]))
     b = rng.standard_normal((7, shape[1]))
     return Reference(
-        ro.procrustes(a, b),
+        ro.problems.OrthogonalProcrustes(a, b),
         lambda x: norm(a @ x - b) ** 2 / 2,
         lambda x: a.T @ (a @ x - b),
     )
@@ -124,12 +127,17 @@ def test_matrix_problems_on_every_matrix_manifold(
 # Rosenbrock, at least 1 for the others), and the value within rounding of
 # the minimum.
 
-CONVERGED = ro.StoppingCriterion(max_iterations=200, gradient_tolerance=1e-10)
-
 
 def minimise(problem: ro.Problem, manifold: ro.Manifold, x0: Array) -> ro.SolverResult:
-    result = ro.solve(ro.TrustRegion(), problem, manifold, x0, CONVERGED)
-    assert result.termination_reason == "Converged"
+    result = ro.minimize(
+        problem,
+        manifold,
+        x0,
+        solver=ro.TrustRegion(),
+        max_iterations=200,
+        gradient_tolerance=1e-10,
+    )
+    assert result.termination_reason == ro.TerminationReason.CONVERGED
     return result
 
 
@@ -138,7 +146,9 @@ def test_rayleigh_quotient_is_minimised_by_an_eigenvector_of_the_smallest_eigenv
 ) -> None:
     eigenvalues = np.arange(1.0, 7.0)
     a = symmetric_with_spectrum(rng, eigenvalues)
-    result = minimise(ro.rayleigh_quotient(a), ro.sphere(6), unit_columns(rng.standard_normal(6)))
+    result = minimise(
+        ro.problems.RayleighQuotient(a), ro.Sphere(6), unit_columns(rng.standard_normal(6))
+    )
     assert result.value == pytest.approx(1.0, abs=ROUNDING)
     eigenvector = np.linalg.eigh(a)[1][:, 0]
     assert abs(result.point @ eigenvector) == pytest.approx(1.0, abs=ROUNDING)
@@ -149,7 +159,7 @@ def test_quadratic_cost_is_minimised_at_the_solution_of_the_linear_system(
 ) -> None:
     a = symmetric_with_spectrum(rng, np.arange(1.0, 7.0))
     b = rng.standard_normal(6)
-    result = minimise(ro.quadratic_cost(a, b, 0.7), ro.euclidean(6), rng.standard_normal(6))
+    result = minimise(ro.problems.QuadraticCost(a, b, 0.7), ro.Euclidean(6), rng.standard_normal(6))
     solution = np.linalg.solve(a, -b)
     np.testing.assert_allclose(result.point, solution, atol=1e-9)
     assert result.value == pytest.approx(0.7 + b @ solution / 2, abs=ROUNDING)
@@ -157,17 +167,17 @@ def test_quadratic_cost_is_minimised_at_the_solution_of_the_linear_system(
 
 def test_rosenbrock_is_minimised_at_ones() -> None:
     x0 = np.array([-1.2, 1.0, -1.2, 1.0])
-    result = minimise(ro.rosenbrock(), ro.euclidean(4), x0)
+    result = minimise(ro.problems.Rosenbrock(), ro.Euclidean(4), x0)
     np.testing.assert_allclose(result.point, np.ones(4), atol=1e-9)
     assert result.value == pytest.approx(0.0, abs=ROUNDING)
 
 
-@pytest.mark.parametrize("factory", [ro.grassmann, ro.stiefel])
+@pytest.mark.parametrize("factory", [ro.Grassmann, ro.Stiefel])
 def test_brockett_cost_is_minimised_by_a_dominant_invariant_subspace(
     factory: Callable[[int, int], ro.Manifold], rng: np.random.Generator
 ) -> None:
     a = symmetric_with_spectrum(rng, np.arange(1.0, 7.0))
-    result = minimise(ro.brockett_cost(a), factory(6, 2), orthonormal(rng, 6, 2))
+    result = minimise(ro.problems.BrockettCost(a), factory(6, 2), orthonormal(rng, 6, 2))
     assert result.value == pytest.approx(-(6.0 + 5.0), abs=ROUNDING)
     dominant = np.linalg.eigh(a)[1][:, -2:]
     projector = result.point @ result.point.T
@@ -180,7 +190,9 @@ def test_procrustes_is_minimised_by_the_polar_factor(rng: np.random.Generator) -
     a = orthonormal(rng, 5, 5)
     b = rng.standard_normal((5, 3))
     u, sigma, vt = np.linalg.svd(a.T @ b, full_matrices=False)
-    result = minimise(ro.procrustes(a, b), ro.stiefel(5, 3), orthonormal(rng, 5, 3))
+    result = minimise(
+        ro.problems.OrthogonalProcrustes(a, b), ro.Stiefel(5, 3), orthonormal(rng, 5, 3)
+    )
     np.testing.assert_allclose(result.point, u @ vt, atol=1e-9)
     assert result.value == pytest.approx((3 + norm(b) ** 2) / 2 - sigma.sum(), abs=ROUNDING)
 
@@ -192,34 +204,34 @@ def test_procrustes_is_minimised_by_the_polar_factor(rng: np.random.Generator) -
     ("factory", "message"),
     [
         pytest.param(
-            lambda: ro.rayleigh_quotient(np.ones((3, 4))),
+            lambda: ro.problems.RayleighQuotient(np.ones((3, 4))),
             r"A must be a non-empty square matrix, got shape \(3, 4\)",
-            id="rayleigh_quotient(np.ones((3, 4)))",
+            id="RayleighQuotient(np.ones((3, 4)))",
         ),
         pytest.param(
-            lambda: ro.rayleigh_quotient(np.ones((0, 0))),
+            lambda: ro.problems.RayleighQuotient(np.ones((0, 0))),
             r"A must be a non-empty square matrix, got shape \(0, 0\)",
-            id="rayleigh_quotient(np.ones((0, 0)))",
+            id="RayleighQuotient(np.ones((0, 0)))",
         ),
         pytest.param(
-            lambda: ro.brockett_cost(np.ones((4, 3))),
+            lambda: ro.problems.BrockettCost(np.ones((4, 3))),
             r"A must be a non-empty square matrix, got shape \(4, 3\)",
-            id="brockett_cost(np.ones((4, 3)))",
+            id="BrockettCost(np.ones((4, 3)))",
         ),
         pytest.param(
-            lambda: ro.quadratic_cost(np.ones((2, 3)), np.ones(2), 0.0),
+            lambda: ro.problems.QuadraticCost(np.ones((2, 3)), np.ones(2)),
             r"A must be a non-empty square matrix, got shape \(2, 3\)",
-            id="quadratic_cost(np.ones((2, 3)), np.ones(2), 0.0)",
+            id="QuadraticCost(np.ones((2, 3)), np.ones(2))",
         ),
         pytest.param(
-            lambda: ro.quadratic_cost(np.eye(3), np.ones(4), 0.0),
+            lambda: ro.problems.QuadraticCost(np.eye(3), np.ones(4)),
             r"b must have shape \(3,\), got \(4,\)",
-            id="quadratic_cost(np.eye(3), np.ones(4), 0.0)",
+            id="QuadraticCost(np.eye(3), np.ones(4))",
         ),
         pytest.param(
-            lambda: ro.procrustes(np.ones((4, 3)), np.ones((5, 2))),
+            lambda: ro.problems.OrthogonalProcrustes(np.ones((4, 3)), np.ones((5, 2))),
             r"A and B must have the same number of rows, got shapes \(4, 3\) and \(5, 2\)",
-            id="procrustes(np.ones((4, 3)), np.ones((5, 2)))",
+            id="OrthogonalProcrustes(np.ones((4, 3)), np.ones((5, 2)))",
         ),
     ],
 )
@@ -232,39 +244,40 @@ def test_invalid_data_raise_value_error(factory: Callable[[], ro.Problem], messa
     ("problem", "manifold", "message"),
     [
         (
-            ro.rayleigh_quotient(np.eye(6)),
-            ro.sphere(5),
-            r"rayleigh_quotient\(A: \(6, 6\)\) is defined on points of shape \(6,\), "
-            r"but the points of sphere\(5\) have shape \(5,\)",
+            ro.problems.RayleighQuotient(np.eye(6)),
+            ro.Sphere(5),
+            r"RayleighQuotient\(<array of shape \(6, 6\)>\) is defined on points of shape \(6,\), "
+            r"but the points of Sphere\(5\) have shape \(5,\)",
         ),
         (
-            ro.rosenbrock(),
-            ro.euclidean(1),
-            r"rosenbrock\(\) is defined on vectors of length at least 2, "
-            r"but the points of euclidean\(1\) have shape \(1,\)",
+            ro.problems.Rosenbrock(),
+            ro.Euclidean(1),
+            r"Rosenbrock\(\) is defined on vectors of length at least 2, "
+            r"but the points of Euclidean\(1\) have shape \(1,\)",
         ),
         (
-            ro.rosenbrock(),
-            ro.stiefel(4, 2),
-            r"rosenbrock\(\) is defined on vectors of length at least 2, "
-            r"but the points of stiefel\(4, 2\) have shape \(4, 2\)",
+            ro.problems.Rosenbrock(),
+            ro.Stiefel(4, 2),
+            r"Rosenbrock\(\) is defined on vectors of length at least 2, "
+            r"but the points of Stiefel\(4, 2\) have shape \(4, 2\)",
         ),
         (
-            ro.brockett_cost(np.eye(5)),
-            ro.stiefel(4, 2),
-            r"brockett_cost\(A: \(5, 5\)\) is defined on matrices with 5 rows, "
-            r"but the points of stiefel\(4, 2\) have shape \(4, 2\)",
+            ro.problems.BrockettCost(np.eye(5)),
+            ro.Stiefel(4, 2),
+            r"BrockettCost\(<array of shape \(5, 5\)>\) is defined on matrices with 5 rows, "
+            r"but the points of Stiefel\(4, 2\) have shape \(4, 2\)",
         ),
         (
-            ro.brockett_cost(np.eye(4)),
-            ro.sphere(4),
-            r"is defined on matrices with 4 rows, but the points of sphere\(4\) have shape \(4,\)",
+            ro.problems.BrockettCost(np.eye(4)),
+            ro.Sphere(4),
+            r"is defined on matrices with 4 rows, but the points of Sphere\(4\) have shape \(4,\)",
         ),
         (
-            ro.procrustes(np.ones((7, 5)), np.ones((7, 3))),
-            ro.stiefel(5, 2),
-            r"procrustes\(A: \(7, 5\), B: \(7, 3\)\) is defined on points of shape \(5, 3\), "
-            r"but the points of stiefel\(5, 2\) have shape \(5, 2\)",
+            ro.problems.OrthogonalProcrustes(np.ones((7, 5)), np.ones((7, 3))),
+            ro.Stiefel(5, 2),
+            r"OrthogonalProcrustes\(<array of shape \(7, 5\)>, <array of shape \(7, 3\)>\) "
+            r"is defined on points of shape \(5, 3\), "
+            r"but the points of Stiefel\(5, 2\) have shape \(5, 2\)",
         ),
     ],
     ids=["size", "too-short", "matrices", "rows", "vectors", "procrustes"],
@@ -273,31 +286,44 @@ def test_a_problem_only_runs_on_its_domain(
     problem: ro.Problem, manifold: ro.Manifold, message: str
 ) -> None:
     with pytest.raises(ValueError, match=message):
-        ro.solve(ro.LBFGS(), problem, manifold, manifold.random_point(seed=0), stop_after(0))
+        ro.minimize(problem, manifold, manifold.random_point(seed=0), max_iterations=0)
 
 
 @pytest.mark.parametrize(
     ("problem", "text"),
     [
+        (ro.problems.RayleighQuotient(np.eye(3)), "RayleighQuotient(<array of shape (3, 3)>)"),
         (
-            ro.rayleigh_quotient(np.eye(3)),
-            "Problem(rayleigh_quotient(A: (3, 3)), defined on points of shape (3,))",
+            ro.problems.QuadraticCost(np.eye(3), np.zeros(3)),
+            "QuadraticCost(<array of shape (3, 3)>, <array of shape (3,)>, c=0.0)",
         ),
         (
-            ro.quadratic_cost(np.eye(3), np.zeros(3), 0.0),
-            "Problem(quadratic_cost(A: (3, 3)), defined on points of shape (3,))",
+            ro.problems.QuadraticCost(np.eye(3), np.zeros(3), c=-2.5),
+            "QuadraticCost(<array of shape (3, 3)>, <array of shape (3,)>, c=-2.5)",
         ),
-        (ro.rosenbrock(), "Problem(rosenbrock(), defined on vectors of length at least 2)"),
+        (ro.problems.Rosenbrock(), "Rosenbrock()"),
+        (ro.problems.BrockettCost(np.eye(4)), "BrockettCost(<array of shape (4, 4)>)"),
         (
-            ro.brockett_cost(np.eye(4)),
-            "Problem(brockett_cost(A: (4, 4)), defined on matrices with 4 rows)",
-        ),
-        (
-            ro.procrustes(np.ones((7, 5)), np.ones((7, 3))),
-            "Problem(procrustes(A: (7, 5), B: (7, 3)), defined on points of shape (5, 3))",
+            ro.problems.OrthogonalProcrustes(np.ones((7, 5)), np.ones((7, 3))),
+            "OrthogonalProcrustes(<array of shape (7, 5)>, <array of shape (7, 3)>)",
         ),
     ],
-    ids=["rayleigh_quotient", "quadratic_cost", "rosenbrock", "brockett_cost", "procrustes"],
+    ids=[
+        "RayleighQuotient",
+        "QuadraticCost",
+        "QuadraticCost-c",
+        "Rosenbrock",
+        "BrockettCost",
+        "OrthogonalProcrustes",
+    ],
 )
-def test_repr_shows_the_call_and_the_domain(problem: ro.Problem, text: str) -> None:
+def test_repr_is_the_call_that_created_the_problem(problem: ro.Problem, text: str) -> None:
     assert repr(problem) == text
+
+
+@pytest.mark.parametrize("name", ro.problems.__all__)
+def test_problems_are_classes_of_the_problems_module(name: str) -> None:
+    cls = getattr(ro.problems, name)
+    assert issubclass(cls, ro.Problem)
+    assert cls.__module__ == "riemannopt.problems"
+    assert cls.__name__ == name

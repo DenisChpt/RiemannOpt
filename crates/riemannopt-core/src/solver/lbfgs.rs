@@ -86,7 +86,7 @@ impl<T: Scalar> LBFGSConfig<T> {
 }
 
 /// Riemannian L-BFGS.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct LBFGS<T: Scalar> {
 	config: LBFGSConfig<T>,
 }

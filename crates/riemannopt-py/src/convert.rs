@@ -14,7 +14,7 @@ use numpy::ndarray::{ArrayView1, ArrayView2, Ix1, Ix2};
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArrayDyn};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyFloat;
+use pyo3::types::{PyFloat, PyString};
 use riemannopt_core::linalg::{LinAlgBackend, MatrixOps, MatrixView, VectorOps};
 
 pub type T = f64;
@@ -32,15 +32,19 @@ pub fn float_repr(py: Python<'_>, value: f64) -> PyResult<String> {
 	Ok(PyFloat::new(py, value).repr()?.to_string())
 }
 
+/// Python's `repr` of a string, such as `'hager-zhang'`.
+pub fn str_repr(py: Python<'_>, value: &str) -> PyResult<String> {
+	Ok(PyString::new(py, value).repr()?.to_string())
+}
+
 /// Python's `repr` of an optional float: the float, or `None`.
 pub fn optional_float_repr(py: Python<'_>, value: Option<f64>) -> PyResult<String> {
 	value.map_or_else(|| Ok("None".to_owned()), |v| float_repr(py, v))
 }
 
-/// Shape of a value crossing the boundary, displayed in `NumPy` notation.
+/// Shape of an array crossing the boundary, displayed in `NumPy` notation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
-	Scalar,
 	Vector(usize),
 	Matrix(usize, usize),
 }
@@ -59,7 +63,6 @@ impl Shape {
 impl fmt::Display for Shape {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
 		match self {
-			Self::Scalar => write!(f, "()"),
 			Self::Vector(n) => write!(f, "({n},)"),
 			Self::Matrix(rows, cols) => write!(f, "({rows}, {cols})"),
 		}

@@ -93,7 +93,7 @@ impl<T: Scalar> NewtonConfig<T> {
 }
 
 /// Riemannian Newton method optimizer
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Newton<T: Scalar> {
 	config: NewtonConfig<T>,
 }

@@ -167,7 +167,7 @@ impl<T: Scalar> SGDConfig<T> {
 // ════════════════════════════════════════════════════════════════════════════
 
 /// Riemannian Stochastic Gradient Descent optimizer.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct SGD<T: Scalar> {
 	config: SGDConfig<T>,
 }

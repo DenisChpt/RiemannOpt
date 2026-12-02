@@ -43,12 +43,12 @@ src = ["crates/riemannopt-py/python", "crates/riemannopt-py/tests"]
 select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "PT", "NPY", "RUF"]
 # Formulas are written with the minus and multiplication signs, as in the
 # documentation of the Rust crates.
-allowed-confusables = ["−", "×"]
+allowed-confusables = ["−", "×", "–", "α"]
 
 [tool.ruff.lint.isort]
 combine-as-imports = true
 
 [tool.mypy]
-files = ["crates/riemannopt-py/tests"]
+files = ["crates/riemannopt-py/python", "crates/riemannopt-py/tests"]
 mypy_path = "crates/riemannopt-py/tests"
 strict = true

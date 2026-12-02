@@ -109,7 +109,7 @@ impl<T: Scalar> AdamConfig<T> {
 }
 
 /// Riemannian Adam optimizer.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Adam<T: Scalar> {
 	config: AdamConfig<T>,
 }

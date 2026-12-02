@@ -90,18 +90,29 @@ import riemannopt as ro
 
 a = np.diag(np.arange(1.0, 11.0))
 x0 = np.full(10, 10**-0.5)
-result = ro.solve(
-    ro.TrustRegion(),
-    ro.rayleigh_quotient(a),
-    ro.sphere(10),
+result = ro.minimize(
+    ro.problems.RayleighQuotient(a),
+    ro.Sphere(10),
     x0,
-    ro.StoppingCriterion(gradient_tolerance=1e-10),
+    solver=ro.TrustRegion(),
+    gradient_tolerance=1e-10,
 )
 assert abs(result.value - 1.0) < 1e-12
 ```
 
-Python cost functions are recorded with `AdSession` and differentiated in
-Rust: `solve` runs without the GIL and without calling back into Python.
+A cost function written with NumPy is traced: `minimize` calls it once, on
+an `Expression` standing for the point, and the solver evaluates and
+differentiates the recorded operations in Rust, without the GIL and without
+calling back into Python.
+
+```python
+import numpy as np
+import riemannopt as ro
+
+a = np.diag(np.arange(1.0, 6.0))
+result = ro.minimize(lambda x: -np.trace(x.T @ a @ x), ro.Stiefel(5, 2))
+assert abs(result.value + 9.0) < 1e-9
+```
 
 ## Crates
 
@@ -125,7 +136,7 @@ cargo test --workspace --all-features
 
 uv run ruff format --check
 uv run ruff check
-uv run mypy                               # the Python tests, against the stubs
+uv run mypy                               # the package and its tests
 uv run python -m mypy.stubtest riemannopt # the stubs, against the module
 uv run pytest
 ```
@@ -134,8 +145,8 @@ The Rust tests check the mathematics: the geometry of the manifolds, the
 derivatives of the problems and of the automatic differentiation, the
 convergence of the solvers, and the absence of allocations in their loops.
 The Python tests check the bindings at their boundary (validation, array
-conversions, dispatch to the Rust code, parameters of the solvers) against
-NumPy references. `uv run` builds the extension module into the environment,
+conversions, dispatch to the Rust code, parameters of the solvers, tracing
+of cost functions) against NumPy references. `uv run` builds the extension module into the environment,
 and rebuilds it whenever the Rust sources change.
 
 Rust 1.100 or later, Python 3.10 or later and [uv](https://docs.astral.sh/uv/).

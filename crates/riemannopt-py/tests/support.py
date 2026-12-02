@@ -8,6 +8,7 @@ report with what the models compute.
 from collections.abc import Callable
 from dataclasses import dataclass
 from math import sqrt
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -29,14 +30,13 @@ an error of order one.
 # ── Solves ────────────────────────────────────────────────────────────
 
 
-def stop_after(iterations: int) -> ro.StoppingCriterion:
-    """The criterion that stops after `iterations` iterations, and only then."""
-    return ro.StoppingCriterion(max_iterations=iterations, gradient_tolerance=None)
+Cost = ro.Problem | Callable[[Any], Any]
+"""A built-in problem, or a cost function written with NumPy."""
 
 
-def evaluate(problem: ro.Problem, manifold: ro.Manifold, point: Array) -> tuple[float, float]:
+def evaluate(cost: Cost, manifold: ro.Manifold, point: Array) -> tuple[float, float]:
     """f(x) and ‖grad f(x)‖ₓ, as reported by a solve stopped before its first iteration."""
-    result = ro.solve(ro.LBFGS(), problem, manifold, point, stop_after(0))
+    result = ro.minimize(cost, manifold, point, max_iterations=0, gradient_tolerance=None)
     assert result.iterations == 0
     assert result.gradient_norm is not None
     return result.value, result.gradient_norm
@@ -51,8 +51,14 @@ def iterate(
     preconditioner: ro.Preconditioner | None = None,
 ) -> Array:
     """The iterate reached after exactly `iterations` iterations of `solver`."""
-    result = ro.solve(
-        solver, problem, manifold, point, stop_after(iterations), preconditioner=preconditioner
+    result = ro.minimize(
+        problem,
+        manifold,
+        point,
+        solver=solver,
+        preconditioner=preconditioner,
+        max_iterations=iterations,
+        gradient_tolerance=None,
     )
     assert result.iterations == iterations
     return result.point
@@ -112,8 +118,8 @@ class Model:
 def euclidean(n: int) -> Model:
     """ℝⁿ."""
     return Model(
-        call=f"euclidean({n})",
-        manifold=ro.euclidean(n),
+        call=f"Euclidean({n})",
+        manifold=ro.Euclidean(n),
         name="Euclidean",
         dimension=n,
         shape=(n,),
@@ -126,8 +132,8 @@ def euclidean(n: int) -> Model:
 def sphere(n: int) -> Model:
     """The unit sphere of ℝⁿ; grad f = (I − xxᵀ)∇f."""
     return Model(
-        call=f"sphere({n})",
-        manifold=ro.sphere(n),
+        call=f"Sphere({n})",
+        manifold=ro.Sphere(n),
         name="Sphere",
         dimension=n - 1,
         shape=(n,),
@@ -149,8 +155,8 @@ def hyperbolic(n: int, curvature: float = -1.0) -> Model:
         return 0.6 / sqrt(c) * unit_columns(rng.standard_normal(n))
 
     return Model(
-        call=f"hyperbolic({n}, curvature={curvature!r})",
-        manifold=ro.hyperbolic(n, curvature=curvature),
+        call=f"Hyperbolic({n}, curvature={curvature!r})",
+        manifold=ro.Hyperbolic(n, curvature=curvature),
         name="Hyperbolic",
         dimension=n,
         shape=(n,),
@@ -168,8 +174,8 @@ def stiefel(n: int, p: int) -> Model:
         return norm(g - x @ (s + s.T) / 2)
 
     return Model(
-        call=f"stiefel({n}, {p})",
-        manifold=ro.stiefel(n, p),
+        call=f"Stiefel({n}, {p})",
+        manifold=ro.Stiefel(n, p),
         name="Stiefel",
         dimension=n * p - p * (p + 1) // 2,
         shape=(n, p),
@@ -182,8 +188,8 @@ def stiefel(n: int, p: int) -> Model:
 def grassmann(n: int, p: int) -> Model:
     """p-dimensional subspaces of ℝⁿ, as orthonormal bases; grad f = (I − XXᵀ)∇f."""
     return Model(
-        call=f"grassmann({n}, {p})",
-        manifold=ro.grassmann(n, p),
+        call=f"Grassmann({n}, {p})",
+        manifold=ro.Grassmann(n, p),
         name="Grassmann",
         dimension=p * (n - p),
         shape=(n, p),
@@ -196,8 +202,8 @@ def grassmann(n: int, p: int) -> Model:
 def oblique(n: int, p: int) -> Model:
     """n×p matrices with unit columns; column j of grad f is (I − xⱼxⱼᵀ)(∇f)ⱼ."""
     return Model(
-        call=f"oblique({n}, {p})",
-        manifold=ro.oblique(n, p),
+        call=f"Oblique({n}, {p})",
+        manifold=ro.Oblique(n, p),
         name="Oblique",
         dimension=(n - 1) * p,
         shape=(n, p),
@@ -227,8 +233,8 @@ def spd(n: int) -> Model:
         return sqrt(float(np.trace(s @ p @ s @ p)))
 
     return Model(
-        call=f"spd({n})",
-        manifold=ro.spd(n),
+        call=f"SPD({n})",
+        manifold=ro.SPD(n),
         name="SPD",
         dimension=n * (n + 1) // 2,
         shape=(n, n),
