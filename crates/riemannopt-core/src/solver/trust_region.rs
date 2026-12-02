@@ -171,7 +171,7 @@ enum TcgExit {
 }
 
 /// Riemannian trust-region solver.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct TrustRegion<T: Scalar> {
 	config: TrustRegionConfig<T>,
 }

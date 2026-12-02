@@ -198,7 +198,7 @@ impl<T: Scalar> CGConfig<T> {
 }
 
 /// Riemannian Conjugate Gradient solver.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ConjugateGradient<T: Scalar> {
 	config: CGConfig<T>,
 }
