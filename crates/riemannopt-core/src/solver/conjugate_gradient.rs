@@ -41,12 +41,14 @@
 //!
 //! # Default
 //!
-//! The default configuration is CG_DESCENT: the β of Hager & Zhang, whose
-//! directions satisfy ⟨g, d⟩ ≤ −⅞‖g‖² whatever the line search (Hager &
-//! Zhang, SIAM J. Optim. 2005, Thm. 1.1), bounded below by η_k =
+//! The default configuration is that of CG_DESCENT: the β of Hager & Zhang,
+//! whose directions satisfy ⟨g, d⟩ ≤ −⅞‖g‖² whatever the line search (Hager
+//! & Zhang, SIAM J. Optim. 2005, Thm. 1.1), bounded below by η_k =
 //! −1/(‖d_k‖ min(η, ‖g_k‖)), which makes the method converge globally under
 //! the Wolfe conditions (ibid., Thm. 3.2; on manifolds, Sakai, Sato &
-//! Iiduka, Appl. Math. Comput. 2023).
+//! Iiduka, Appl. Math. Comput. 2023), and a restart every n iterations. To
+//! these it adds Powell's restart test ([`CGConfig::orth_value`]), which
+//! Fletcher–Reeves and Dai–Yuan need.
 
 use num_traits::Float;
 use std::fmt::Debug;
@@ -86,9 +88,12 @@ pub enum ConjugateGradientMethod {
 pub struct CGConfig<T: Scalar> {
 	/// The formula for β.
 	pub method: ConjugateGradientMethod,
-	/// Restart along −P⁻¹g every `restart_period` iterations; 0 never
-	/// restarts periodically.
-	pub restart_period: usize,
+	/// Restart along −P⁻¹g every `restart_period` iterations; by default
+	/// (`None`) every n iterations, n the dimension of the manifold, as in
+	/// CG_DESCENT. With exact line searches, these restarts give n-step
+	/// quadratic convergence (Cohen, SIAM J. Numer. Anal. 1972).
+	/// `Some(usize::MAX)` never restarts periodically.
+	pub restart_period: Option<usize>,
 	/// Truncate the Polak–Ribière β at 0 (PR+), which restores global
 	/// convergence (Gilbert & Nocedal, 1992).
 	pub use_pr_plus: bool,
@@ -101,12 +106,13 @@ pub struct CGConfig<T: Scalar> {
 	pub hager_zhang_eta: T,
 	/// The line search.
 	pub line_search: HagerZhangLineSearch<T>,
-	/// Powell orthogonality threshold for adaptive restart.
-	///
-	/// When `|⟨g_k, τ(g_{k-1})⟩| / ‖g_k‖²` exceeds this value, CG restarts
-	/// to steepest descent. Set to `T::infinity()` to disable (default).
-	/// Modified H-S already self-restarts via `max(0, β)`, so Powell restart
-	/// is rarely needed.
+	/// ν: restart along −P⁻¹g when |⟨g_k, τ(g_{k−1})⟩| > ν‖g_k‖², that is
+	/// when successive gradients are far from orthogonal (Powell, Math.
+	/// Program. 1977, whose value ν = 0.2 is the default; infinity disables
+	/// the test). Fletcher–Reeves and Dai–Yuan need it: their β has ‖g_k‖²
+	/// for numerator, stays close to 1 once the steps become short, and so
+	/// repeats a poor direction (Hager & Zhang, Pacific J. Optim. 2006,
+	/// §3). The other β vanish with y_k and restart by themselves.
 	pub orth_value: T,
 }
 
@@ -114,13 +120,13 @@ impl<T: Scalar> Default for CGConfig<T> {
 	fn default() -> Self {
 		Self {
 			method: ConjugateGradientMethod::HagerZhang,
-			restart_period: 0,
+			restart_period: None,
 			use_pr_plus: true,
 			min_beta: None,
 			max_beta: None,
 			hager_zhang_eta: <T as Scalar>::from_f64(0.01),
 			line_search: HagerZhangLineSearch::default(),
-			orth_value: T::infinity(),
+			orth_value: <T as Scalar>::from_f64(0.2),
 		}
 	}
 }
@@ -158,7 +164,7 @@ impl<T: Scalar> CGConfig<T> {
 	/// Sets [`restart_period`](Self::restart_period).
 	#[must_use]
 	pub const fn with_restart_period(mut self, period: usize) -> Self {
-		self.restart_period = period;
+		self.restart_period = Some(period);
 		self
 	}
 	/// Sets [`use_pr_plus`](Self::use_pr_plus).
@@ -330,6 +336,10 @@ impl<T: Scalar> Solver<T> for ConjugateGradient<T> {
 		let use_pre = !preconditioner.is_identity();
 		let line_search = &self.config.line_search;
 		let powell_restarts = Float::is_finite(self.config.orth_value);
+		let restart_period = self
+			.config
+			.restart_period
+			.unwrap_or_else(|| manifold.dimension());
 
 		// ── Allocation ──────────────────────────────────────────────────
 		let mut point = initial_point.clone();
@@ -390,8 +400,7 @@ impl<T: Scalar> Solver<T> for ConjugateGradient<T> {
 			let z_ref = if use_pre { &z } else { &gradient };
 
 			// ── Direction d = −z + β τ(d_prev) ──────────────────────────
-			let mut restart = status.iteration == 0
-				|| (self.config.restart_period > 0 && since_restart >= self.config.restart_period);
+			let mut restart = status.iteration == 0 || since_restart >= restart_period;
 			if status.iteration > 0 {
 				manifold.vector_transport(
 					&previous_point,
