@@ -6,11 +6,10 @@ requires-python = ">=3.10"
 
 [dependency-groups]
 dev = [
-    "pytest>=8.0",
-    "pytest-cov>=5.0",
-    "pytest-benchmark>=5.0",
-    "ruff>=0.9",
-    "numpy>=1.24",
+    "riemannopt",
+    "mypy>=2.4",
+    "pytest>=9.0",
+    "ruff>=0.17",
 ]
 bench = [
     "pymanopt>=2.2",
@@ -19,9 +18,8 @@ bench = [
     "scipy>=1.10",
     "matplotlib>=3.7",
     "tabulate>=0.9",
+    "pytest-benchmark>=5.0",
 ]
-
-[tool.uv]
 
 [tool.uv.workspace]
 members = ["crates/riemannopt-py"]
@@ -29,17 +27,28 @@ members = ["crates/riemannopt-py"]
 [tool.uv.sources]
 riemannopt = { workspace = true }
 
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-markers = [
-    "slow: marks tests as slow (deselect with '-m \"not slow\"')",
-    "benchmark: benchmark tests (run with '-m benchmark')",
-]
-addopts = "-v --tb=short"
+[tool.pytest]
+minversion = "9.0"
+testpaths = ["crates/riemannopt-py/tests"]
+pythonpath = ["crates/riemannopt-py/tests"]
+addopts = ["-ra", "--import-mode=importlib"]
+strict = true
+filterwarnings = ["error"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py310"
+src = ["crates/riemannopt-py/python", "crates/riemannopt-py/tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP"]
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "PT", "NPY", "RUF"]
+# Formulas are written with the minus and multiplication signs, as in the
+# documentation of the Rust crates.
+allowed-confusables = ["−", "×"]
+
+[tool.ruff.lint.isort]
+combine-as-imports = true
+
+[tool.mypy]
+files = ["crates/riemannopt-py/tests"]
+mypy_path = "crates/riemannopt-py/tests"
+strict = true

@@ -6,26 +6,25 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
 documentation = "https://docs.rs/riemannopt-autodiff"
 description = "Automatic differentiation for Riemannian optimization"
 
 [dependencies]
-riemannopt-core = { path = "../riemannopt-core", version = "0.1.0" }
+riemannopt-core = { path = "../riemannopt-core", version = "0.1.0", default-features = false }
 num-traits = { workspace = true }
-thiserror = { workspace = true }
-
-[features]
-default = ["std"]
-std = ["riemannopt-core/std"]
 
 [dev-dependencies]
-proptest = { workspace = true }
+riemannopt-core = { path = "../riemannopt-core", version = "0.1.0", features = ["faer-backend"] }
+allocation-counter = { workspace = true }
 approx = { workspace = true }
+criterion = { workspace = true }
 rand = { workspace = true }
 rand_distr = { workspace = true }
-criterion = { workspace = true }
-riemannopt-core = { path = "../riemannopt-core", version = "0.1.0", features = ["test-utils"] }
 
 [[bench]]
 name = "autodiff_bench"
 harness = false
+[lints]
+workspace = true

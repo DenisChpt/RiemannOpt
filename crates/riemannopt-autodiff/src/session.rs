@@ -9,7 +9,7 @@
 //! 1. `session.reset()` — resets cursors and clears tape (no dealloc).
 //! 2. `session.input_vector(data)` — copies data into pool, returns `VVar`.
 //! 3. Graph-building methods (`add_v`, `dot`, `mat_vec`, …) — compute
-//!    values eagerly into pool slots and record [`Op`]s on the tape.
+//!    values eagerly into pool slots and record their operations on the tape.
 //! 4. `session.backward(loss)` — seeds the gradient and traverses the
 //!    tape in reverse, accumulating VJPs in the gradient pool.
 //! 5. `session.gradient_vector(var)` — reads the accumulated gradient.
@@ -37,7 +37,7 @@ pub struct AdSession<T: RealScalar, B: LinAlgBackend<T>> {
 
 impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 	/// Creates a new, empty session.
-	pub fn new() -> Self {
+	pub const fn new() -> Self {
 		Self {
 			pool: BufferPool::new(),
 			tape: Tape::new(),
@@ -58,23 +58,6 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		self.tape.clear();
 		self.input_vector_count = 0;
 		self.input_matrix_count = 0;
-	}
-
-	/// Returns the total capacity (in slots) of the pool and gradient arenas.
-	///
-	/// Useful for verifying that repeated forward/backward passes do not
-	/// allocate after the first iteration.  Returns
-	/// `(pool_scalars, pool_vectors, pool_matrices,
-	///   grad_scalars, grad_vectors, grad_matrices)`.
-	pub fn arena_capacities(&self) -> (usize, usize, usize, usize, usize, usize) {
-		(
-			self.pool.scalars.capacity(),
-			self.pool.vectors.capacity(),
-			self.pool.matrices.capacity(),
-			self.grad.scalars.capacity(),
-			self.grad.vectors.capacity(),
-			self.grad.matrices.capacity(),
-		)
 	}
 
 	// ═══════════════════════════════════════════════════════════════════
@@ -129,6 +112,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 	//  Scalar operations
 	// ═══════════════════════════════════════════════════════════════════
 
+	/// a + b
 	#[inline]
 	pub fn add_s(&mut self, a: SVar, b: SVar) -> SVar {
 		let val = self.pool.scalar(a) + self.pool.scalar(b);
@@ -141,6 +125,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		SVar(out)
 	}
 
+	/// a − b
 	#[inline]
 	pub fn sub_s(&mut self, a: SVar, b: SVar) -> SVar {
 		let val = self.pool.scalar(a) - self.pool.scalar(b);
@@ -153,6 +138,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		SVar(out)
 	}
 
+	/// a · b
 	#[inline]
 	pub fn mul_s(&mut self, a: SVar, b: SVar) -> SVar {
 		let val = self.pool.scalar(a) * self.pool.scalar(b);
@@ -165,6 +151,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		SVar(out)
 	}
 
+	/// a / b
 	#[inline]
 	pub fn div_s(&mut self, a: SVar, b: SVar) -> SVar {
 		let val = self.pool.scalar(a) / self.pool.scalar(b);
@@ -177,6 +164,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		SVar(out)
 	}
 
+	/// −a
 	#[inline]
 	pub fn neg_s(&mut self, a: SVar) -> SVar {
 		let val = T::zero() - self.pool.scalar(a);
@@ -185,6 +173,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		SVar(out)
 	}
 
+	/// exp(a)
 	#[inline]
 	pub fn exp_s(&mut self, a: SVar) -> SVar {
 		let val = self.pool.scalar(a).exp();
@@ -193,6 +182,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		SVar(out)
 	}
 
+	/// ln(a), for a > 0
 	#[inline]
 	pub fn log_s(&mut self, a: SVar) -> SVar {
 		let val = self.pool.scalar(a).ln();
@@ -201,6 +191,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		SVar(out)
 	}
 
+	/// √a, differentiable for a > 0
 	#[inline]
 	pub fn sqrt_s(&mut self, a: SVar) -> SVar {
 		let val = self.pool.scalar(a).sqrt();
@@ -209,6 +200,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		SVar(out)
 	}
 
+	/// sin(a)
 	#[inline]
 	pub fn sin_s(&mut self, a: SVar) -> SVar {
 		let val = self.pool.scalar(a).sin();
@@ -217,6 +209,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		SVar(out)
 	}
 
+	/// cos(a)
 	#[inline]
 	pub fn cos_s(&mut self, a: SVar) -> SVar {
 		let val = self.pool.scalar(a).cos();
@@ -225,6 +218,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		SVar(out)
 	}
 
+	/// |a|, whose derivative is taken as sign(a), 0 at a = 0
 	#[inline]
 	pub fn abs_s(&mut self, a: SVar) -> SVar {
 		let val = self.pool.scalar(a).abs();
@@ -233,6 +227,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		SVar(out)
 	}
 
+	/// base^exp, for base > 0 when `exp` is differentiated
 	#[inline]
 	pub fn pow_s(&mut self, base: SVar, exp: SVar) -> SVar {
 		let val = self.pool.scalar(base).powf(self.pool.scalar(exp));
@@ -249,6 +244,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 	//  Vector operations
 	// ═══════════════════════════════════════════════════════════════════
 
+	/// a + b
 	#[inline]
 	pub fn add_v(&mut self, a: VVar, b: VVar) -> VVar {
 		let len = self.pool.vector(a).len();
@@ -269,6 +265,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		VVar(out)
 	}
 
+	/// a − b
 	#[inline]
 	pub fn sub_v(&mut self, a: VVar, b: VVar) -> VVar {
 		let len = self.pool.vector(a).len();
@@ -289,6 +286,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		VVar(out)
 	}
 
+	/// −a
 	#[inline]
 	pub fn neg_v(&mut self, a: VVar) -> VVar {
 		let len = self.pool.vector(a).len();
@@ -301,6 +299,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		VVar(out)
 	}
 
+	/// The entry-wise product a ⊙ b.
 	#[inline]
 	pub fn component_mul_v(&mut self, a: VVar, b: VVar) -> VVar {
 		let len = self.pool.vector(a).len();
@@ -321,6 +320,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		VVar(out)
 	}
 
+	/// s · v
 	#[inline]
 	pub fn scale_v(&mut self, s: SVar, v: VVar) -> VVar {
 		let len = self.pool.vector(v).len();
@@ -339,6 +339,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		VVar(out)
 	}
 
+	/// aᵀb
 	#[inline]
 	pub fn dot(&mut self, a: VVar, b: VVar) -> SVar {
 		let val = self.pool.vector(a).dot(self.pool.vector(b));
@@ -351,6 +352,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		SVar(out)
 	}
 
+	/// ‖v‖, whose gradient v/‖v‖ is taken as 0 at v = 0
 	#[inline]
 	pub fn norm_v(&mut self, v: VVar) -> SVar {
 		let val = self.pool.vector(v).norm();
@@ -359,6 +361,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		SVar(out)
 	}
 
+	/// ‖v‖²
 	#[inline]
 	pub fn norm_sq_v(&mut self, v: VVar) -> SVar {
 		let val = self.pool.vector(v).norm_squared();
@@ -367,6 +370,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		SVar(out)
 	}
 
+	/// Σᵢ vᵢ
 	#[inline]
 	pub fn sum_v(&mut self, v: VVar) -> SVar {
 		let val = self.pool.vector(v).iter().fold(T::zero(), |acc, x| acc + x);
@@ -379,6 +383,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 	//  Matrix operations
 	// ═══════════════════════════════════════════════════════════════════
 
+	/// A + B
 	#[inline]
 	pub fn add_m(&mut self, a: MVar, b: MVar) -> MVar {
 		let (r, c) = (self.pool.matrix(a).nrows(), self.pool.matrix(a).ncols());
@@ -399,6 +404,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		MVar(out)
 	}
 
+	/// A − B
 	#[inline]
 	pub fn sub_m(&mut self, a: MVar, b: MVar) -> MVar {
 		let (r, c) = (self.pool.matrix(a).nrows(), self.pool.matrix(a).ncols());
@@ -419,6 +425,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		MVar(out)
 	}
 
+	/// −A
 	#[inline]
 	pub fn neg_m(&mut self, a: MVar) -> MVar {
 		let (r, c) = (self.pool.matrix(a).nrows(), self.pool.matrix(a).ncols());
@@ -431,6 +438,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		MVar(out)
 	}
 
+	/// s · M
 	#[inline]
 	pub fn scale_m(&mut self, s: SVar, m: MVar) -> MVar {
 		let (r, c) = (self.pool.matrix(m).nrows(), self.pool.matrix(m).ncols());
@@ -449,6 +457,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		MVar(out)
 	}
 
+	/// A B
 	#[inline]
 	pub fn mat_mul(&mut self, a: MVar, b: MVar) -> MVar {
 		let r = self.pool.matrix(a).nrows();
@@ -466,6 +475,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		MVar(out)
 	}
 
+	/// M v
 	#[inline]
 	pub fn mat_vec(&mut self, m: MVar, v: VVar) -> VVar {
 		let nrows = self.pool.matrix(m).nrows();
@@ -484,6 +494,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		VVar(out)
 	}
 
+	/// Aᵀ
 	#[inline]
 	pub fn transpose_m(&mut self, a: MVar) -> MVar {
 		let (r, c) = (self.pool.matrix(a).nrows(), self.pool.matrix(a).ncols());
@@ -496,6 +507,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		MVar(out)
 	}
 
+	/// tr(M), for a square M
 	#[inline]
 	pub fn trace_m(&mut self, m: MVar) -> SVar {
 		let val = self.pool.matrix(m).trace();
@@ -504,6 +516,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 		SVar(out)
 	}
 
+	/// ⟨A, B⟩ = tr(AᵀB)
 	#[inline]
 	pub fn frob_dot(&mut self, a: MVar, b: MVar) -> SVar {
 		let val = self.pool.matrix(a).frobenius_dot(self.pool.matrix(b));

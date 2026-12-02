@@ -25,7 +25,9 @@ use crate::{
 /// f(x) = Σᵢ [ a·(xᵢ₊₁ − xᵢ²)² + (b − xᵢ)² ]
 #[derive(Debug, Clone)]
 pub struct Rosenbrock<T: Scalar, B: LinAlgBackend<T>> {
+	/// Weight a of the coupling terms (100 for the classical function).
 	pub a: T,
+	/// Location b of the minimiser (b, …, b) (1 classically).
 	pub b: T,
 	_phantom: PhantomData<B>,
 }
@@ -41,11 +43,13 @@ impl<T: Scalar, B: LinAlgBackend<T>> Default for Rosenbrock<T, B> {
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> Rosenbrock<T, B> {
+	/// The classical function, a = 100 and b = 1.
 	pub fn new() -> Self {
 		Self::default()
 	}
 
-	pub fn with_parameters(a: T, b: T) -> Self {
+	/// The function with the given a and b.
+	pub const fn with_parameters(a: T, b: T) -> Self {
 		Self {
 			a,
 			b,
@@ -54,24 +58,12 @@ impl<T: Scalar, B: LinAlgBackend<T>> Rosenbrock<T, B> {
 	}
 }
 
+/// Workspace of [`Rosenbrock`].
 pub struct RosenbrockWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	egrad: B::Vector,
 	ehvp: B::Vector,
 	_phantom: PhantomData<T>,
 }
-
-impl<T: Scalar, B: LinAlgBackend<T>> Default for RosenbrockWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			egrad: B::Vector::zeros(0),
-			ehvp: B::Vector::zeros(0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for RosenbrockWorkspace<T, B> where B::Vector: Send {}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for RosenbrockWorkspace<T, B> where B::Vector: Sync {}
 
 impl<T, B, M> Problem<T, M> for Rosenbrock<T, B>
 where
@@ -176,7 +168,7 @@ where
 		let n = VectorView::len(point);
 		let two = <T as Scalar>::from_f64(2.0);
 		let four = <T as Scalar>::from_f64(4.0);
-		let twelve = <T as Scalar>::from_f64(12.0);
+		let eight = <T as Scalar>::from_f64(8.0);
 
 		let egrad = &mut ws.egrad;
 		egrad.fill(T::zero());
@@ -195,8 +187,9 @@ where
 			let diff = xi1 - xi * xi;
 			let vi = vector.get(i);
 			let vi1 = vector.get(i + 1);
+			// ∂²/∂xᵢ² [a(xᵢ₊₁ − xᵢ²)² + (b − xᵢ)²] = −4a(xᵢ₊₁ − xᵢ²) + 8a·xᵢ² + 2
 			*result.get_mut(i) =
-				*result.get_mut(i) + (-four * self.a * diff + twelve * self.a * xi * xi + two) * vi;
+				*result.get_mut(i) + (-four * self.a * diff + eight * self.a * xi * xi + two) * vi;
 			*result.get_mut(i) = *result.get_mut(i) - four * self.a * xi * vi1;
 			*result.get_mut(i + 1) = *result.get_mut(i + 1) - four * self.a * xi * vi;
 			*result.get_mut(i + 1) = *result.get_mut(i + 1) + two * self.a * vi1;
@@ -223,6 +216,7 @@ where
 /// f(x) = An + Σᵢ [xᵢ² − A·cos(2πxᵢ)]
 #[derive(Debug, Clone)]
 pub struct Rastrigin<T: Scalar, B: LinAlgBackend<T>> {
+	/// The amplitude A (10 classically).
 	pub amplitude: T,
 	_phantom: PhantomData<B>,
 }
@@ -237,11 +231,13 @@ impl<T: Scalar, B: LinAlgBackend<T>> Default for Rastrigin<T, B> {
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> Rastrigin<T, B> {
+	/// The classical function, A = 10.
 	pub fn new() -> Self {
 		Self::default()
 	}
 
-	pub fn with_amplitude(amplitude: T) -> Self {
+	/// The function with amplitude A.
+	pub const fn with_amplitude(amplitude: T) -> Self {
 		Self {
 			amplitude,
 			_phantom: PhantomData,
@@ -249,24 +245,12 @@ impl<T: Scalar, B: LinAlgBackend<T>> Rastrigin<T, B> {
 	}
 }
 
+/// Workspace of [`Rastrigin`].
 pub struct RastriginWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	egrad: B::Vector,
 	ehvp: B::Vector,
 	_phantom: PhantomData<T>,
 }
-
-impl<T: Scalar, B: LinAlgBackend<T>> Default for RastriginWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			egrad: B::Vector::zeros(0),
-			ehvp: B::Vector::zeros(0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for RastriginWorkspace<T, B> where B::Vector: Send {}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for RastriginWorkspace<T, B> where B::Vector: Sync {}
 
 impl<T, B, M> Problem<T, M> for Rastrigin<T, B>
 where
@@ -392,16 +376,19 @@ where
 /// f(w) = (1/2m) ‖Xw − y‖² + (λ/2) ‖w‖²
 #[derive(Debug, Clone)]
 pub struct RidgeRegression<T: Scalar, B: LinAlgBackend<T>> {
-	pub x: B::Matrix,
+	x: B::Matrix,
 	xtx: B::Matrix,
 	xty: B::Vector,
 	half_y_sq: T,
-	pub y: B::Vector,
+	y: B::Vector,
+	/// Regularisation weight λ ≥ 0.
 	pub lambda: T,
 	inv_m: T,
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> RidgeRegression<T, B> {
+	/// Creates the problem for samples X (m×n, one per row), targets y and
+	/// λ ≥ 0.
 	pub fn new(x: B::Matrix, y: B::Vector, lambda: T) -> Self {
 		debug_assert!(lambda >= T::zero());
 		let m = MatrixView::nrows(&x);
@@ -426,31 +413,23 @@ impl<T: Scalar, B: LinAlgBackend<T>> RidgeRegression<T, B> {
 			inv_m,
 		}
 	}
+
+	/// The design matrix X (m×n), one sample per row.
+	pub const fn x(&self) -> &B::Matrix {
+		&self.x
+	}
+
+	/// The targets y (length m).
+	pub const fn y(&self) -> &B::Vector {
+		&self.y
+	}
 }
 
+/// Workspace of [`RidgeRegression`].
 pub struct RidgeRegressionWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	egrad: B::Vector,
 	xtxw: B::Vector,
 	_phantom: PhantomData<T>,
-}
-
-impl<T: Scalar, B: LinAlgBackend<T>> Default for RidgeRegressionWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			egrad: B::Vector::zeros(0),
-			xtxw: B::Vector::zeros(0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for RidgeRegressionWorkspace<T, B> where
-	B::Vector: Send
-{
-}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for RidgeRegressionWorkspace<T, B> where
-	B::Vector: Sync
-{
 }
 
 impl<T, B, M> Problem<T, M> for RidgeRegression<T, B>
@@ -558,17 +537,23 @@ where
 
 /// Binary logistic regression with ℓ₂ regularization.
 ///
-/// f(w) = (1/m) Σᵢ log(1 + exp(−yᵢ · xᵢᵀw)) + (λ/2) ‖w‖²
+/// f(w) = (1/m) Σᵢ log(1 + exp(−yᵢ · xᵢᵀw)) + (λ/2) ‖w‖², with labels yᵢ ∈ {−1, +1}.
+///
+/// ∇f(w) = −(1/m) Σᵢ σ(−zᵢ) yᵢ xᵢ + λw and
+/// ∇²f(w) = (1/m) Σᵢ σ(zᵢ)σ(−zᵢ) yᵢ² xᵢxᵢᵀ + λI, where zᵢ = yᵢ xᵢᵀw.
 #[derive(Debug, Clone)]
 pub struct LogisticRegression<T: Scalar, B: LinAlgBackend<T>> {
-	pub x: B::Matrix,
+	x: B::Matrix,
 	xt: B::Matrix,
-	pub y: B::Vector,
+	y: B::Vector,
+	/// Regularisation weight λ ≥ 0.
 	pub lambda: T,
 	inv_m: T,
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> LogisticRegression<T, B> {
+	/// Creates the problem for samples X (m×n, one per row), labels
+	/// y ∈ {−1, +1}ᵐ and λ ≥ 0.
 	pub fn new(x: B::Matrix, y: B::Vector, lambda: T) -> Self {
 		debug_assert!(lambda >= T::zero());
 		let m = MatrixView::nrows(&x);
@@ -583,8 +568,19 @@ impl<T: Scalar, B: LinAlgBackend<T>> LogisticRegression<T, B> {
 			inv_m,
 		}
 	}
+
+	/// The samples X (m×n), one per row.
+	pub const fn x(&self) -> &B::Matrix {
+		&self.x
+	}
+
+	/// The labels y ∈ {−1, +1}ᵐ.
+	pub const fn y(&self) -> &B::Vector {
+		&self.y
+	}
 }
 
+/// Workspace of [`LogisticRegression`].
 pub struct LogisticRegressionWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	margins: B::Vector,
 	weights: B::Vector,
@@ -593,33 +589,15 @@ pub struct LogisticRegressionWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	_phantom: PhantomData<T>,
 }
 
-impl<T: Scalar, B: LinAlgBackend<T>> Default for LogisticRegressionWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			margins: B::Vector::zeros(0),
-			weights: B::Vector::zeros(0),
-			egrad: B::Vector::zeros(0),
-			ehvp: B::Vector::zeros(0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for LogisticRegressionWorkspace<T, B> where
-	B::Vector: Send
-{
-}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for LogisticRegressionWorkspace<T, B> where
-	B::Vector: Sync
-{
-}
-
+/// softplus(t) = log(1 + eᵗ), evaluated as max(t, 0) + log1p(e^{−|t|}) so
+/// that it neither overflows for large t nor loses precision for very
+/// negative t.
 #[inline]
 fn softplus<T: Scalar>(t: T) -> T {
-	let abs_t = t.abs();
-	abs_t.max(T::zero()) + (T::one() + (-abs_t).exp()).ln()
+	t.max(T::zero()) + (-t.abs()).exp().ln_1p()
 }
 
+/// σ(t) = 1/(1 + e^{−t}), evaluated without overflow for either sign of t.
 #[inline]
 fn sigmoid<T: Scalar>(t: T) -> T {
 	if t >= T::zero() {
@@ -738,7 +716,8 @@ where
 		self.x.mat_vec_into(vector, &mut ws.margins);
 		for i in 0..m {
 			let si = ws.weights.get(i);
-			*ws.margins.get_mut(i) = si * (T::one() - si) * ws.margins.get(i);
+			let yi = self.y.get(i);
+			*ws.margins.get_mut(i) = si * (T::one() - si) * yi * yi * ws.margins.get(i);
 		}
 
 		self.xt.mat_vec_into(&ws.margins, &mut ws.ehvp);

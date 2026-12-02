@@ -36,7 +36,7 @@ pub struct BufferPool<T: RealScalar, B: LinAlgBackend<T>> {
 
 impl<T: RealScalar, B: LinAlgBackend<T>> BufferPool<T, B> {
 	/// Creates an empty pool.
-	pub fn new() -> Self {
+	pub const fn new() -> Self {
 		Self {
 			scalars: Vec::new(),
 			scalar_cursor: 0,
@@ -53,7 +53,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> BufferPool<T, B> {
 	/// Resets all cursors to zero.  No memory is freed — buffers are
 	/// recycled on the next forward pass.
 	#[inline]
-	pub fn reset(&mut self) {
+	pub const fn reset(&mut self) {
 		self.scalar_cursor = 0;
 		self.vector_cursor = 0;
 		self.matrix_cursor = 0;
@@ -69,7 +69,7 @@ impl<T: RealScalar, B: LinAlgBackend<T>> BufferPool<T, B> {
 			self.scalars.push(T::zero());
 		}
 		self.scalar_cursor += 1;
-		idx as u32
+		slot(idx)
 	}
 
 	/// Allocates a scalar slot pre-filled with `val`.
@@ -81,20 +81,20 @@ impl<T: RealScalar, B: LinAlgBackend<T>> BufferPool<T, B> {
 	}
 
 	/// Reads a scalar value.
-	#[inline(always)]
+	#[inline]
 	pub fn scalar(&self, v: SVar) -> T {
 		self.scalars[v.idx()]
 	}
 
 	/// Mutable reference to a scalar slot.
-	#[inline(always)]
+	#[inline]
 	pub fn scalar_mut(&mut self, v: SVar) -> &mut T {
 		&mut self.scalars[v.idx()]
 	}
 
 	/// Number of active scalar slots.
 	#[inline]
-	pub fn scalar_cursor(&self) -> usize {
+	pub const fn scalar_cursor(&self) -> usize {
 		self.scalar_cursor
 	}
 
@@ -119,25 +119,19 @@ impl<T: RealScalar, B: LinAlgBackend<T>> BufferPool<T, B> {
 			);
 		}
 		self.vector_cursor += 1;
-		idx as u32
+		slot(idx)
 	}
 
 	/// Reads a vector.
-	#[inline(always)]
+	#[inline]
 	pub fn vector(&self, v: VVar) -> &B::Vector {
 		&self.vectors[v.idx()]
 	}
 
 	/// Mutable reference to a vector slot.
-	#[inline(always)]
+	#[inline]
 	pub fn vector_mut(&mut self, v: VVar) -> &mut B::Vector {
 		&mut self.vectors[v.idx()]
-	}
-
-	/// Number of active vector slots.
-	#[inline]
-	pub fn vector_cursor(&self) -> usize {
-		self.vector_cursor
 	}
 
 	/// Two disjoint mutable references to vector slots.
@@ -173,25 +167,19 @@ impl<T: RealScalar, B: LinAlgBackend<T>> BufferPool<T, B> {
 			);
 		}
 		self.matrix_cursor += 1;
-		idx as u32
+		slot(idx)
 	}
 
 	/// Reads a matrix.
-	#[inline(always)]
+	#[inline]
 	pub fn matrix(&self, v: MVar) -> &B::Matrix {
 		&self.matrices[v.idx()]
 	}
 
 	/// Mutable reference to a matrix slot.
-	#[inline(always)]
+	#[inline]
 	pub fn matrix_mut(&mut self, v: MVar) -> &mut B::Matrix {
 		&mut self.matrices[v.idx()]
-	}
-
-	/// Number of active matrix slots.
-	#[inline]
-	pub fn matrix_cursor(&self) -> usize {
-		self.matrix_cursor
 	}
 
 	/// Two disjoint mutable references to matrix slots.
@@ -225,21 +213,6 @@ impl<T: RealScalar, B: LinAlgBackend<T>> BufferPool<T, B> {
 		);
 		let (left, right) = self.vectors.split_at_mut(out as usize);
 		(&left[inp as usize], &mut right[0])
-	}
-
-	/// Returns `(&in_a, &in_b, &mut output)` for three vector slots
-	/// where `out > max(a, b)`.
-	#[inline]
-	pub fn vec_ref2_mut(
-		&mut self,
-		a: u32,
-		b: u32,
-		out: u32,
-	) -> (&B::Vector, &B::Vector, &mut B::Vector) {
-		debug_assert!((out as usize) > (a as usize));
-		debug_assert!((out as usize) > (b as usize));
-		let (left, right) = self.vectors.split_at_mut(out as usize);
-		(&left[a as usize], &left[b as usize], &mut right[0])
 	}
 
 	/// Returns `(&in_a, &in_b, &mut output)` for three matrix slots
@@ -315,4 +288,9 @@ impl<T: RealScalar, B: LinAlgBackend<T>> Default for BufferPool<T, B> {
 	fn default() -> Self {
 		Self::new()
 	}
+}
+
+/// The index of an arena slot as stored in a variable.
+fn slot(idx: usize) -> u32 {
+	u32::try_from(idx).expect("an arena holds at most 2³² slots")
 }

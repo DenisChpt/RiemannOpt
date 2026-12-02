@@ -5,18 +5,25 @@
 //!
 //! View types use nalgebra's native `DVectorView` and `DMatrixView`.
 
+#![allow(
+	clippy::use_self,
+	reason = "nalgebra's inherent methods are called by explicit paths: as `Self::name` they \
+	          would read as, and become if nalgebra renamed them, recursive calls"
+)]
+
 use nalgebra::{DMatrix, DMatrixView, DVector, DVectorView, RealField, Scalar as NalgebraScalar};
 use num_traits::Float;
 
 use super::traits::{
-	DecompositionOps, LinAlgBackend, MatrixOps, MatrixView, RealScalar, VectorOps, VectorView,
+	DecompositionOps, ElementWise, LinAlgBackend, MatrixOps, MatrixView, RealScalar, VectorOps,
+	VectorView,
 };
 
 // ═══════════════════════════════════════════════════════════════════════════
 //  Backend marker type
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// The nalgebra linear algebra backend (default).
+/// The nalgebra linear algebra backend.
 #[derive(Debug, Clone, Copy)]
 pub struct NalgebraBackend;
 
@@ -34,7 +41,7 @@ impl LinAlgBackend<f64> for NalgebraBackend {
 //  VectorView for DVectorView<'_, T>  (borrowed view)
 // ═══════════════════════════════════════════════════════════════════════════
 
-impl<'v, T> VectorView<T> for DVectorView<'v, T>
+impl<T> VectorView<T> for DVectorView<'_, T>
 where
 	T: RealScalar + NalgebraScalar + RealField,
 {
@@ -229,7 +236,7 @@ where
 //  MatrixView for DMatrixView<'_, T>  (borrowed view)
 // ═══════════════════════════════════════════════════════════════════════════
 
-impl<'v, T> MatrixView<T> for DMatrixView<'v, T>
+impl<T> MatrixView<T> for DMatrixView<'_, T>
 where
 	T: RealScalar + NalgebraScalar + RealField,
 {
@@ -381,7 +388,7 @@ where
 	// ── View accessors ───────────────────────────────────────────────
 
 	#[inline]
-	fn view_from_column_slice<'a>(nrows: usize, ncols: usize, data: &'a [T]) -> Self::View<'a> {
+	fn view_from_column_slice(nrows: usize, ncols: usize, data: &[T]) -> Self::View<'_> {
 		DMatrixView::from_slice(data, nrows, ncols)
 	}
 
@@ -436,14 +443,10 @@ where
 		view.copy_from(src);
 	}
 
-	#[inline]
-	fn as_slice(&self) -> &[T] {
-		nalgebra::Matrix::as_slice(self)
-	}
-
-	#[inline]
-	fn as_mut_slice(&mut self) -> &mut [T] {
-		nalgebra::Matrix::as_mut_slice(self)
+	fn column_as_slice(&self, j: usize) -> &[T] {
+		let nrows = nalgebra::Matrix::nrows(self);
+		let start = j * nrows;
+		&nalgebra::Matrix::as_slice(self)[start..start + nrows]
 	}
 
 	fn column_as_mut_slice(&mut self, j: usize) -> &mut [T] {
@@ -570,17 +573,22 @@ impl<T> DecompositionOps<T> for DMatrix<T>
 where
 	T: RealScalar + NalgebraScalar + RealField,
 {
-	/// nalgebra n'a pas besoin de scratch aligné.
+	/// nalgebra's decompositions allocate their results and need none.
 	type ScratchBuffer = ();
 
+	fn create_qr_scratch(_nrows: usize, _ncols: usize) -> Self::ScratchBuffer {}
+
+	fn create_svd_scratch(_nrows: usize, _ncols: usize) -> Self::ScratchBuffer {}
+
+	fn create_eigen_scratch(_n: usize) -> Self::ScratchBuffer {}
+
+	fn create_cholesky_scratch(_n: usize, _rhs_ncols: usize) -> Self::ScratchBuffer {}
+
+	/// nalgebra keeps its Householder factors itself: a minimal buffer lets
+	/// workspaces be created alike for both backends.
 	fn qr_h_factor_shape(nrows: usize, ncols: usize) -> (usize, usize) {
-		// nalgebra ne requiert pas de buffer Householder externe.
-		// On retourne (1, min(m,n)) pour que le workspace puisse
-		// allouer un buffer minimal sans cas spécial.
 		(1, nrows.min(ncols))
 	}
-
-	fn create_qr_scratch(_nrows: usize, _ncols: usize) -> Self::ScratchBuffer {}
 
 	#[inline]
 	fn qr(
@@ -596,7 +604,7 @@ where
 	}
 
 	#[inline]
-	fn svd(&self, u: &mut Self, s: &mut DVector<T>, vt: &mut Self) {
+	fn svd(&self, u: &mut Self, s: &mut DVector<T>, vt: &mut Self, _scratch: &mut ()) {
 		let decomp = self.clone().svd(true, true);
 		if let Some(ref u_mat) = decomp.u {
 			u.copy_from(u_mat);
@@ -607,45 +615,112 @@ where
 		}
 	}
 
-	#[inline]
-	fn symmetric_eigen(&self, eigenvalues: &mut DVector<T>, eigenvectors: &mut Self) {
+	fn symmetric_eigen(
+		&self,
+		eigenvalues: &mut DVector<T>,
+		eigenvectors: &mut Self,
+		_scratch: &mut (),
+	) {
+		// nalgebra reads the lower triangle, like faer, but returns the
+		// eigenvalues unsorted: sort them ascending to honour the contract.
 		let decomp = nalgebra::SymmetricEigen::new(self.clone());
-		eigenvalues.copy_from(&decomp.eigenvalues);
-		eigenvectors.copy_from(&decomp.eigenvectors);
+		let n = decomp.eigenvalues.len();
+		let mut order: Vec<usize> = (0..n).collect();
+		// Eigenvalues of a finite symmetric matrix are finite: the partial
+		// order is total on them.
+		order.sort_unstable_by(|&a, &b| {
+			decomp.eigenvalues[a]
+				.partial_cmp(&decomp.eigenvalues[b])
+				.unwrap_or(std::cmp::Ordering::Equal)
+		});
+		for (k, &src) in order.iter().enumerate() {
+			eigenvalues[k] = decomp.eigenvalues[src];
+			eigenvectors
+				.column_mut(k)
+				.copy_from(&decomp.eigenvectors.column(src));
+		}
 	}
 
 	#[inline]
-	fn cholesky(&self, l: &mut Self) -> bool {
-		match nalgebra::linalg::Cholesky::new(self.clone()) {
-			Some(chol) => {
-				l.copy_from(&chol.l());
-				true
-			}
-			None => false,
-		}
+	fn cholesky(&self, l: &mut Self, _scratch: &mut ()) -> bool {
+		let Some(chol) = nalgebra::linalg::Cholesky::new(self.clone()) else {
+			return false;
+		};
+		l.copy_from(&chol.l());
+		true
 	}
 
 	#[inline]
 	fn inverse(&self, result: &mut Self) -> bool {
-		match self.clone().try_inverse() {
-			Some(inv) => {
-				result.copy_from(&inv);
-				true
-			}
-			None => false,
-		}
+		let Some(inv) = self.clone().try_inverse() else {
+			return false;
+		};
+		result.copy_from(&inv);
+		true
 	}
 
 	#[inline]
-	fn cholesky_solve(&self, rhs: &Self, result: &mut Self) -> bool {
-		match nalgebra::linalg::Cholesky::new(self.clone()) {
-			Some(chol) => {
-				let sol = chol.solve(rhs);
-				result.copy_from(&sol);
-				true
-			}
-			None => false,
-		}
+	fn cholesky_solve(&self, rhs: &Self, result: &mut Self, _scratch: &mut ()) -> bool {
+		let Some(chol) = nalgebra::linalg::Cholesky::new(self.clone()) else {
+			return false;
+		};
+		result.copy_from(&chol.solve(rhs));
+		true
+	}
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  ElementWise (used by the Jacobi preconditioner)
+// ═══════════════════════════════════════════════════════════════════════════
+
+impl<T> ElementWise<T> for DVector<T>
+where
+	T: RealScalar + NalgebraScalar + RealField,
+{
+	#[inline]
+	fn ew_len(&self) -> usize {
+		self.len()
+	}
+
+	fn ew_copy_from_slice(&mut self, data: &[T]) {
+		assert_eq!(data.len(), self.len(), "ElementWise: length mismatch");
+		self.as_mut_slice().copy_from_slice(data);
+	}
+
+	#[inline]
+	fn ew_div_assign(&mut self, other: &Self) {
+		self.component_div_assign(other);
+	}
+
+	#[inline]
+	fn ew_clamp_min(&mut self, min: T) {
+		self.apply(|x| *x = Float::max(*x, min));
+	}
+}
+
+impl<T> ElementWise<T> for DMatrix<T>
+where
+	T: RealScalar + NalgebraScalar + RealField,
+{
+	#[inline]
+	fn ew_len(&self) -> usize {
+		self.len()
+	}
+
+	/// `DMatrix` storage is column-major and unpadded.
+	fn ew_copy_from_slice(&mut self, data: &[T]) {
+		assert_eq!(data.len(), self.len(), "ElementWise: length mismatch");
+		self.as_mut_slice().copy_from_slice(data);
+	}
+
+	#[inline]
+	fn ew_div_assign(&mut self, other: &Self) {
+		self.component_div_assign(other);
+	}
+
+	#[inline]
+	fn ew_clamp_min(&mut self, min: T) {
+		self.apply(|x| *x = Float::max(*x, min));
 	}
 }
 
@@ -725,7 +800,7 @@ mod tests {
 		let mut u = DMatrix::<f64>::zeros(3, 3);
 		let mut s = DVector::<f64>::zeros(3);
 		let mut vt = DMatrix::<f64>::zeros(3, 3);
-		DecompositionOps::svd(&m, &mut u, &mut s, &mut vt);
+		DecompositionOps::svd(&m, &mut u, &mut s, &mut vt, &mut ());
 		for i in 0..3 {
 			assert_relative_eq!(VectorView::get(&s, i), 1.0, epsilon = 1e-10);
 		}
@@ -740,8 +815,8 @@ mod tests {
 		let mut r = DMatrix::<f64>::zeros(2, 2);
 		let (bs, k) = <DMatrix<f64> as DecompositionOps<f64>>::qr_h_factor_shape(3, 2);
 		let mut h = DMatrix::<f64>::zeros(bs, k);
-		let mut scratch = <DMatrix<f64> as DecompositionOps<f64>>::create_qr_scratch(3, 2);
-		DecompositionOps::qr(&mut m, &mut q, &mut r, &mut h, &mut scratch);
+		<DMatrix<f64> as DecompositionOps<f64>>::create_qr_scratch(3, 2);
+		DecompositionOps::qr(&mut m, &mut q, &mut r, &mut h, &mut ());
 		let reconstructed = MatrixOps::mat_mul(&q, &r);
 		for i in 0..3 {
 			for j in 0..2 {
@@ -760,7 +835,7 @@ mod tests {
 		let m = <DMatrix<f64> as MatrixOps<f64>>::from_diagonal(&diag);
 		let mut eigenvalues = DVector::<f64>::zeros(3);
 		let mut eigenvectors = DMatrix::<f64>::zeros(3, 3);
-		DecompositionOps::symmetric_eigen(&m, &mut eigenvalues, &mut eigenvectors);
+		DecompositionOps::symmetric_eigen(&m, &mut eigenvalues, &mut eigenvectors, &mut ());
 		let mut eigs: Vec<f64> = VectorView::iter(&eigenvalues).collect();
 		eigs.sort_by(|a, b| a.partial_cmp(b).unwrap());
 		assert_relative_eq!(eigs[0], 1.0, epsilon = 1e-10);
@@ -773,7 +848,7 @@ mod tests {
 		let m =
 			<DMatrix<f64> as MatrixOps<f64>>::from_fn(2, 2, |i, j| [[4.0, 2.0], [2.0, 3.0]][i][j]);
 		let mut l = DMatrix::<f64>::zeros(2, 2);
-		assert!(DecompositionOps::cholesky(&m, &mut l));
+		assert!(DecompositionOps::cholesky(&m, &mut l, &mut ()));
 		let reconstructed = MatrixOps::mat_mul(&l, &MatrixOps::transpose_to_owned(&l));
 		for i in 0..2 {
 			for j in 0..2 {
@@ -850,7 +925,7 @@ mod tests {
 			<DMatrix<f64> as MatrixOps<f64>>::from_fn(2, 2, |i, j| [[4.0, 2.0], [2.0, 3.0]][i][j]);
 		let b = <DMatrix<f64> as MatrixOps<f64>>::identity(2);
 		let mut x = <DMatrix<f64> as MatrixOps<f64>>::zeros(2, 2);
-		assert!(DecompositionOps::cholesky_solve(&a, &b, &mut x));
+		assert!(DecompositionOps::cholesky_solve(&a, &b, &mut x, &mut ()));
 		let ax = MatrixOps::mat_mul(&a, &x);
 		for i in 0..2 {
 			for j in 0..2 {
@@ -868,5 +943,50 @@ mod tests {
 		let m = <M as MatrixOps<f64>>::identity(3);
 		assert_eq!(VectorView::len(&v), 5);
 		assert_eq!(MatrixView::nrows(&m), 3);
+	}
+
+	/// The trait promises ascending eigenvalues with matching eigenvectors,
+	/// whatever order nalgebra's solver produces.
+	#[test]
+	fn test_symmetric_eigen_is_sorted_and_consistent() {
+		let a = DMatrix::<f64>::from_row_slice(
+			4,
+			4,
+			&[
+				5.0, 1.0, 0.0, 2.0, //
+				1.0, -3.0, 0.5, 0.0, //
+				0.0, 0.5, 9.0, 1.0, //
+				2.0, 0.0, 1.0, 0.0,
+			],
+		);
+		let mut values = DVector::<f64>::zeros(4);
+		let mut vectors = DMatrix::<f64>::zeros(4, 4);
+		DecompositionOps::symmetric_eigen(&a, &mut values, &mut vectors, &mut ());
+		for k in 1..4 {
+			assert!(values[k - 1] <= values[k]);
+		}
+		for k in 0..4 {
+			let residual = &a * vectors.column(k) - vectors.column(k) * values[k];
+			assert!(residual.norm() < 1e-10);
+		}
+	}
+
+	#[test]
+	fn test_element_wise_matrix() {
+		let mut m = DMatrix::<f64>::zeros(3, 2);
+		ElementWise::ew_copy_from_slice(&mut m, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+		assert_relative_eq!(m[(2, 1)], 6.0);
+		let d = DMatrix::<f64>::from_element(3, 2, 2.0);
+		ElementWise::ew_div_assign(&mut m, &d);
+		ElementWise::ew_clamp_min(&mut m, 1.0);
+		assert_relative_eq!(m[(0, 0)], 1.0);
+		assert_relative_eq!(m[(2, 1)], 3.0);
+	}
+
+	#[test]
+	fn test_inverse_detects_singular_matrix() {
+		let a = DMatrix::<f64>::from_row_slice(2, 2, &[1.0, 2.0, 2.0, 4.0]);
+		let mut inv = DMatrix::<f64>::zeros(2, 2);
+		assert!(!DecompositionOps::inverse(&a, &mut inv));
 	}
 }

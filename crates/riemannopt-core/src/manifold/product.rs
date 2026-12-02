@@ -16,22 +16,25 @@ use num_traits::Float;
 /// and workspaces are represented as tuples of the underlying components.
 #[derive(Debug, Clone)]
 pub struct Product<M1, M2> {
+	/// The first factor M₁.
 	pub manifold1: M1,
+	/// The second factor M₂.
 	pub manifold2: M2,
 }
 
 impl<M1, M2> Product<M1, M2> {
 	/// Creates a new static product manifold M₁ × M₂.
 	#[inline]
-	pub fn new(manifold1: M1, manifold2: M2) -> Self {
+	pub const fn new(manifold1: M1, manifold2: M2) -> Self {
 		Self {
 			manifold1,
 			manifold2,
 		}
 	}
 
+	/// The factors (M₁, M₂).
 	#[inline]
-	pub fn components(&self) -> (&M1, &M2) {
+	pub const fn components(&self) -> (&M1, &M2) {
 		(&self.manifold1, &self.manifold2)
 	}
 }
@@ -42,7 +45,6 @@ where
 	M1: Manifold<T>,
 	M2: Manifold<T>,
 {
-	// The ultimate zero-cost abstraction: just use tuples!
 	type Point = (M1::Point, M2::Point);
 	type TangentVector = (M1::TangentVector, M2::TangentVector);
 	type Workspace = (M1::Workspace, M2::Workspace);
@@ -56,8 +58,8 @@ where
 	}
 
 	#[inline]
-	fn name(&self) -> &str {
-		"Product" // For dynamic display, one might format both names, but static &str is fine here
+	fn name(&self) -> &'static str {
+		"Product"
 	}
 
 	#[inline]
@@ -214,7 +216,7 @@ where
 	}
 
 	#[inline]
-	fn parallel_transport(
+	fn vector_transport(
 		&self,
 		from: &Self::Point,
 		to: &Self::Point,
@@ -223,38 +225,39 @@ where
 		ws: &mut Self::Workspace,
 	) {
 		self.manifold1
-			.parallel_transport(&from.0, &to.0, &vector.0, &mut result.0, &mut ws.0);
+			.vector_transport(&from.0, &to.0, &vector.0, &mut result.0, &mut ws.0);
 		self.manifold2
-			.parallel_transport(&from.1, &to.1, &vector.1, &mut result.1, &mut ws.1);
+			.vector_transport(&from.1, &to.1, &vector.1, &mut result.1, &mut ws.1);
 	}
 
 	#[inline]
-	fn random_point(&self, result: &mut Self::Point) {
-		self.manifold1.random_point(&mut result.0);
-		self.manifold2.random_point(&mut result.1);
+	fn random_point<R: rand::Rng + ?Sized>(&self, rng: &mut R, result: &mut Self::Point) {
+		self.manifold1.random_point(rng, &mut result.0);
+		self.manifold2.random_point(rng, &mut result.1);
 	}
 
 	#[inline]
-	fn random_tangent(&self, point: &Self::Point, result: &mut Self::TangentVector) {
-		self.manifold1.random_tangent(&point.0, &mut result.0);
-		self.manifold2.random_tangent(&point.1, &mut result.1);
+	fn random_tangent<R: rand::Rng + ?Sized>(
+		&self,
+		point: &Self::Point,
+		rng: &mut R,
+		result: &mut Self::TangentVector,
+	) {
+		self.manifold1.random_tangent(&point.0, rng, &mut result.0);
+		self.manifold2.random_tangent(&point.1, rng, &mut result.1);
+		// Each component has unit norm; normalise the pair.
+		let mut ws = self.create_workspace(point);
+		let norm = self.norm(point, result, &mut ws);
+		self.scale_tangent(norm.recip(), result);
 	}
 
+	/// Product distance (d₁² + d₂²)^{½}, exact when both component
+	/// distances are geodesic.
 	#[inline]
 	fn distance(&self, x: &Self::Point, y: &Self::Point) -> T {
 		let d1 = self.manifold1.distance(&x.0, &y.0);
 		let d2 = self.manifold2.distance(&x.1, &y.1);
 		<T as Float>::sqrt(d1 * d1 + d2 * d2)
-	}
-
-	#[inline]
-	fn has_exact_exp_log(&self) -> bool {
-		self.manifold1.has_exact_exp_log() && self.manifold2.has_exact_exp_log()
-	}
-
-	#[inline]
-	fn is_flat(&self) -> bool {
-		self.manifold1.is_flat() && self.manifold2.is_flat()
 	}
 
 	// ════════════════════════════════════════════════════════════════════════
@@ -280,6 +283,18 @@ where
 	}
 
 	#[inline]
+	fn copy_point(&self, dst: &mut Self::Point, src: &Self::Point) {
+		self.manifold1.copy_point(&mut dst.0, &src.0);
+		self.manifold2.copy_point(&mut dst.1, &src.1);
+	}
+
+	#[inline]
+	fn copy_tangent(&self, dst: &mut Self::TangentVector, src: &Self::TangentVector) {
+		self.manifold1.copy_tangent(&mut dst.0, &src.0);
+		self.manifold2.copy_tangent(&mut dst.1, &src.1);
+	}
+
+	#[inline]
 	fn allocate_point(&self) -> Self::Point {
 		(
 			self.manifold1.allocate_point(),
@@ -298,6 +313,6 @@ where
 
 /// Creates a static product manifold with type inference.
 #[inline]
-pub fn product<M1, M2>(manifold1: M1, manifold2: M2) -> Product<M1, M2> {
+pub const fn product<M1, M2>(manifold1: M1, manifold2: M2) -> Product<M1, M2> {
 	Product::new(manifold1, manifold2)
 }

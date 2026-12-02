@@ -8,32 +8,33 @@
 //!
 //! # Architecture
 //!
-//! * **[`BufferPool`]** — three typed arenas (scalars, vectors, matrices)
-//!   with O(1) cursor-based allocation and zero-cost reset.
-//! * **[`Tape`]** — a flat `Vec<Op>` of enum instructions.  No data,
-//!   no `dyn Trait`, no `Box`.
-//! * **[`AdSession`]** — user-facing API that owns pool + tape + grad pool.
-//!   Eagerly computes forward values and records ops for the backward pass.
-//! * **[`AutoDiffProblem`] / [`AutoDiffMatProblem`]** — implement
-//!   `Problem<T, M>` so any solver can optimise an AD-defined cost.
-//! * **[`Dual`]** — dual numbers for forward-mode AD (Hessian-vector
-//!   products via forward-over-reverse).
+//! * [`AdSession`] records operations on scalar, vector and matrix variables
+//!   ([`SVar`], [`VVar`], [`MVar`]), computing their values eagerly, then
+//!   back-propagates the adjoint of a scalar through the recorded tape.
+//!   Values and adjoints live in typed arenas that a reset rewinds without
+//!   freeing, and the tape is a flat list of operations: once the arenas
+//!   have grown to the size of the graph, recording and differentiating
+//!   allocate nothing.
+//! * [`AutoDiffProblem`] / [`AutoDiffMatProblem`] implement
+//!   `Problem<T, M>` so any solver can optimise an AD-defined cost. Their
+//!   Hessian-vector products are central differences of the AD gradient.
 //!
 //! [`Problem`]: riemannopt_core::problem::Problem
 
-pub mod backward;
-pub mod dual;
-pub mod pool;
+mod backward;
+mod pool;
 pub mod problem;
 pub mod session;
-pub mod tape;
+mod tape;
 pub mod var;
 
 // ── Public re-exports ────────────────────────────────────────────────
 
-pub use dual::Dual;
-pub use pool::BufferPool;
 pub use problem::{AutoDiffMatProblem, AutoDiffProblem};
 pub use session::AdSession;
-pub use tape::{Op, Tape};
 pub use var::{MVar, SVar, VVar};
+
+/// The examples of the README, run as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.7,<2.0"]
+requires = ["maturin>=1.9.4,<2.0"]
 build-backend = "maturin"
 
 [project]
@@ -11,6 +11,20 @@ license = "MIT"
 dependencies = ["numpy>=1.24"]
 
 [tool.maturin]
-features = ["pyo3/extension-module"]
 python-source = "python"
 module-name = "riemannopt._native"
+
+[tool.uv]
+# `uv sync` and `uv run` rebuild the extension when these files change: its
+# own sources and those of the crates it is built from.
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "src/**/*.rs" },
+    { file = "../riemannopt-core/Cargo.toml" },
+    { file = "../riemannopt-core/src/**/*.rs" },
+    { file = "../riemannopt-autodiff/Cargo.toml" },
+    { file = "../riemannopt-autodiff/src/**/*.rs" },
+    { file = "../../Cargo.toml" },
+    { file = "../../Cargo.lock" },
+]

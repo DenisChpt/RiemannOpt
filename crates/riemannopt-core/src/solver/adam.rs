@@ -1,20 +1,19 @@
-//! Riemannian Adam optimizer.
+//! Riemannian Adam (Bécigneul & Ganea, "Riemannian adaptive optimization
+//! methods", ICLR 2019).
 //!
-//! Adam (Adaptive Moment Estimation) is a popular first-order optimization algorithm.
-//! This implementation extends Adam to Riemannian manifolds by properly handling
-//! tangent space operations and parallel transport, avoiding coordinate-wise
-//! operations that break manifold invariance.
+//! Coordinate-wise second moments have no meaning on a manifold, so the
+//! adaptivity is per manifold: the second moment is the scalar running
+//! average of ‖g‖², and only the first moment, a tangent vector, is moved
+//! between tangent spaces by the vector transport τ:
 //!
-//! # Algorithm
+//! ```text
+//! m_k = β₁ τ(m_{k−1}) + (1 − β₁) g_k,          v_k = β₂ v_{k−1} + (1 − β₂) ‖g_k‖²,
+//! m̂_k = m_k / (1 − β₁ᵏ),   v̂_k = v_k / (1 − β₂ᵏ),   x_{k+1} = R_{x_k}(−α m̂_k / (√v̂_k + ε)).
+//! ```
 //!
-//! The Riemannian Adam update at iteration t:
-//! 1. Compute Riemannian gradient: g_t = grad f(x_t)
-//! 2. Parallel transport moments: m_{t-1} → Γ(m_{t-1}), v_{t-1} → Γ(v_{t-1})
-//! 3. Update biased first moment: m_t = β₁ Γ(m_{t-1}) + (1-β₁) g_t
-//! 4. Update second moment norm tracking: ‖v_t‖² = β₂ ‖Γ(v_{t-1})‖² + (1-β₂) ‖g_t‖²
-//! 5. Bias correction: m̂_t = m_t / (1-β₁^t), ‖v̂_t‖ = ‖v_t‖ / √(1-β₂^t)
-//! 6. Compute update: u_t = m̂_t / (‖v̂_t‖ + ε)
-//! 7. Update position: x_{t+1} = R_{x_t}(-α u_t)
+//! With AMSGrad, v̂_k is replaced by its running maximum. For a product of
+//! manifolds the paper keeps one scalar per factor; this solver treats the
+//! product as a single manifold.
 
 use num_traits::Float;
 use std::fmt::Debug;
@@ -22,8 +21,9 @@ use std::time::Instant;
 
 use crate::{
 	manifold::Manifold,
+	preconditioner::Preconditioner,
 	problem::Problem,
-	solver::{Solver, SolverResult, StoppingCriterion, TerminationReason},
+	solver::{IterationStatus, Solver, SolverResult, StoppingCriterion, TerminationReason},
 	types::Scalar,
 };
 
@@ -58,36 +58,51 @@ impl<T: Scalar> Default for AdamConfig<T> {
 }
 
 impl<T: Scalar> AdamConfig<T> {
+	/// The default configuration of Kingma & Ba: α = 10⁻³, β₁ = 0.9,
+	/// β₂ = 0.999, ε = 10⁻⁸.
 	pub fn new() -> Self {
 		Self::default()
 	}
 
-	pub fn with_learning_rate(mut self, learning_rate: T) -> Self {
+	/// Sets the learning rate α.
+	#[must_use]
+	pub const fn with_learning_rate(mut self, learning_rate: T) -> Self {
 		self.learning_rate = learning_rate;
 		self
 	}
 
-	pub fn with_beta1(mut self, beta1: T) -> Self {
+	/// Sets the decay β₁ ∈ [0, 1) of the first moment.
+	#[must_use]
+	pub const fn with_beta1(mut self, beta1: T) -> Self {
 		self.beta1 = beta1;
 		self
 	}
 
-	pub fn with_beta2(mut self, beta2: T) -> Self {
+	/// Sets the decay β₂ ∈ [0, 1) of the second moment.
+	#[must_use]
+	pub const fn with_beta2(mut self, beta2: T) -> Self {
 		self.beta2 = beta2;
 		self
 	}
 
-	pub fn with_epsilon(mut self, epsilon: T) -> Self {
+	/// Sets ε > 0.
+	#[must_use]
+	pub const fn with_epsilon(mut self, epsilon: T) -> Self {
 		self.epsilon = epsilon;
 		self
 	}
 
-	pub fn with_amsgrad(mut self) -> Self {
+	/// Uses AMSGrad's running maximum of the second moment (Reddi et al.,
+	/// 2018).
+	#[must_use]
+	pub const fn with_amsgrad(mut self) -> Self {
 		self.use_amsgrad = true;
 		self
 	}
 
-	pub fn with_gradient_clip(mut self, threshold: T) -> Self {
+	/// Rescales the gradient to norm `threshold` when longer.
+	#[must_use]
+	pub const fn with_gradient_clip(mut self, threshold: T) -> Self {
 		self.gradient_clip = Some(threshold);
 		self
 	}
@@ -101,7 +116,7 @@ pub struct Adam<T: Scalar> {
 
 impl<T: Scalar> Adam<T> {
 	/// Creates a new Adam optimizer with the given configuration.
-	pub fn new(config: AdamConfig<T>) -> Self {
+	pub const fn new(config: AdamConfig<T>) -> Self {
 		Self { config }
 	}
 
@@ -110,7 +125,8 @@ impl<T: Scalar> Adam<T> {
 		Self::new(AdamConfig::default())
 	}
 
-	pub fn config(&self) -> &AdamConfig<T> {
+	/// The configuration.
+	pub const fn config(&self) -> &AdamConfig<T> {
 		&self.config
 	}
 }
@@ -124,240 +140,125 @@ impl<T: Scalar> Solver<T> for Adam<T> {
 		}
 	}
 
-	fn solve<M, P>(
+	fn solve<M, P, Pre>(
 		&mut self,
 		problem: &P,
 		manifold: &M,
 		initial_point: &M::Point,
+		_preconditioner: &mut Pre,
 		stopping_criterion: &StoppingCriterion<T>,
 	) -> SolverResult<T, M::Point>
 	where
 		M: Manifold<T>,
 		P: Problem<T, M>,
+		Pre: Preconditioner<T, M>,
 	{
 		let start_time = Instant::now();
+		let AdamConfig {
+			learning_rate,
+			beta1,
+			beta2,
+			epsilon,
+			use_amsgrad,
+			gradient_clip,
+		} = self.config.clone();
 
-		// ════════════════════════════════════════════════════════════════════
-		// 1. Memory Allocation (Cold Path)
-		// ════════════════════════════════════════════════════════════════════
-		let mut current_point = initial_point.clone();
+		// ── Allocation ──────────────────────────────────────────────────
+		let mut point = initial_point.clone();
 		let mut previous_point = manifold.allocate_point();
-		// No candidate_point needed — we retract directly into
-		// current_point after swapping it into previous_point.
-
 		let mut gradient = manifold.allocate_tangent();
-		let mut m = manifold.allocate_tangent();
-		let mut v = manifold.allocate_tangent();
-		let mut v_max = manifold.allocate_tangent();
+		let mut first_moment = manifold.allocate_tangent();
 		let mut direction = manifold.allocate_tangent();
+		let mut prob_ws = problem.create_workspace(manifold, &point);
+		let mut man_ws = manifold.create_workspace(&point);
 
-		// Single scratch buffer for parallel transport outputs.
-		let mut scratch = manifold.allocate_tangent();
+		// ── Initial state ───────────────────────────────────────────────
+		let mut cost =
+			problem.cost_and_gradient(manifold, &point, &mut gradient, &mut prob_ws, &mut man_ws);
+		let mut grad_norm = manifold.norm(&point, &gradient, &mut man_ws);
+		let mut status = IterationStatus {
+			iteration: 0,
+			function_evaluations: 1,
+			cost,
+			previous_cost: None,
+			gradient_norm: grad_norm,
+			step_norm: None,
+			elapsed: start_time.elapsed(),
+		};
+		let mut termination = stopping_criterion.check(&status);
+		manifold.scale_tangent(T::zero(), &mut first_moment);
+		let mut second_moment = T::zero();
+		let mut max_second_moment = T::zero();
+		// β₁ᵏ and β₂ᵏ, updated multiplicatively.
+		let (mut beta1_pow, mut beta2_pow) = (T::one(), T::one());
 
-		let mut prob_ws = problem.create_workspace(manifold, &current_point);
-		let mut man_ws = manifold.create_workspace(&current_point);
-
-		// ════════════════════════════════════════════════════════════════════
-		// 2. Initialization
-		// ════════════════════════════════════════════════════════════════════
-		let mut current_cost = problem.cost_and_gradient(
-			manifold,
-			&current_point,
-			&mut gradient,
-			&mut prob_ws,
-			&mut man_ws,
-		);
-		let mut grad_norm = manifold.norm(&current_point, &gradient, &mut man_ws);
-
-		let mut iteration = 0;
-		let mut fn_evals = 1;
-		let mut grad_evals = 1;
-		let mut termination = TerminationReason::MaxIterations;
-
-		let grad_tol = stopping_criterion
-			.gradient_tolerance
-			.unwrap_or(T::DEFAULT_GRADIENT_TOLERANCE);
-		let max_iter = stopping_criterion.max_iterations.unwrap_or(usize::MAX);
-
-		if grad_norm <= grad_tol {
-			termination = TerminationReason::Converged;
-		}
-
-		let mut v_max_norm_sq = T::zero();
-
-		// ════════════════════════════════════════════════════════════════════
-		// 3. Optimization Loop (Hot Path — Zero Allocation)
-		// ════════════════════════════════════════════════════════════════════
-		while termination == TerminationReason::MaxIterations && iteration < max_iter {
-			// -- A. Gradient Clipping --
-			if let Some(threshold) = self.config.gradient_clip {
-				if grad_norm > threshold {
-					let scale = threshold / grad_norm;
-					manifold.scale_tangent(scale, &mut gradient);
-					grad_norm = threshold;
-				}
+		while termination.is_none() {
+			if let Some(threshold) = gradient_clip
+				&& grad_norm > threshold
+			{
+				manifold.scale_tangent(threshold / grad_norm, &mut gradient);
+				grad_norm = threshold;
 			}
 
-			let grad_norm_sq = grad_norm * grad_norm;
-			let t = (iteration + 1) as f64;
-
-			let beta1 = self.config.beta1;
-			let beta2 = self.config.beta2;
-
-			// -- B. Transport Moments / Initialize --
-			if iteration > 0 {
-				// Transport m from previous tangent space to current.
-				// swap avoids a redundant memcpy after transport.
-				manifold.parallel_transport(
+			// ── Moments ─────────────────────────────────────────────────
+			if status.iteration > 0 {
+				manifold.vector_transport(
 					&previous_point,
-					&current_point,
-					&m,
-					&mut scratch,
+					&point,
+					&first_moment,
+					&mut direction,
 					&mut man_ws,
 				);
-				std::mem::swap(&mut m, &mut scratch);
-
-				manifold.parallel_transport(
-					&previous_point,
-					&current_point,
-					&v,
-					&mut scratch,
-					&mut man_ws,
-				);
-				std::mem::swap(&mut v, &mut scratch);
-
-				if self.config.use_amsgrad {
-					manifold.parallel_transport(
-						&previous_point,
-						&current_point,
-						&v_max,
-						&mut scratch,
-						&mut man_ws,
-					);
-					std::mem::swap(&mut v_max, &mut scratch);
-				}
-			} else {
-				// First iteration: initialize moments from gradient.
-				manifold.copy_tangent(&mut m, &gradient);
-				manifold.copy_tangent(&mut v, &gradient);
-				if self.config.use_amsgrad {
-					manifold.copy_tangent(&mut v_max, &gradient);
-					v_max_norm_sq = grad_norm_sq;
-				}
+				std::mem::swap(&mut first_moment, &mut direction);
+			}
+			manifold.scale_tangent(beta1, &mut first_moment);
+			manifold.axpy_tangent(T::one() - beta1, &gradient, &mut first_moment);
+			second_moment = beta2 * second_moment + (T::one() - beta2) * grad_norm * grad_norm;
+			beta1_pow *= beta1;
+			beta2_pow *= beta2;
+			let mut v_hat = second_moment / (T::one() - beta2_pow);
+			if use_amsgrad {
+				max_second_moment = max_second_moment.max(v_hat);
+				v_hat = max_second_moment;
 			}
 
-			// -- C. Update Moments --
-			if iteration == 0 {
-				// m₀ = (1−β₁) · g₀
-				manifold.scale_tangent(T::one() - beta1, &mut m);
-
-				// v₀ = √(1−β₂) · g₀  (so that ‖v₀‖² = (1−β₂)·‖g₀‖²)
-				let scale = if grad_norm > T::zero() {
-					<T as Float>::sqrt((T::one() - beta2) * grad_norm_sq) / grad_norm
-				} else {
-					T::zero()
-				};
-				manifold.scale_tangent(scale, &mut v);
-			} else {
-				// m_t = β₁ · τ(m_{t-1}) + (1−β₁) · g_t
-				// Fused: scale m in place, then axpy the gradient in.
-				manifold.scale_tangent(beta1, &mut m);
-				manifold.axpy_tangent(T::one() - beta1, &gradient, &mut m);
-
-				// Second moment: track ‖v_t‖ by rescaling the direction
-				// vector to match the target norm.
-				let v_norm_sq = manifold.inner_product(&current_point, &v, &v, &mut man_ws);
-				let new_v_norm_sq = beta2 * v_norm_sq + (T::one() - beta2) * grad_norm_sq;
-				let new_v_norm = <T as Float>::sqrt(new_v_norm_sq);
-				let current_v_norm = <T as Float>::sqrt(v_norm_sq);
-
-				if current_v_norm > T::zero() {
-					manifold.scale_tangent(new_v_norm / current_v_norm, &mut v);
-				} else if grad_norm > T::zero() {
-					manifold.copy_tangent(&mut v, &gradient);
-					manifold.scale_tangent(new_v_norm / grad_norm, &mut v);
-				}
-
-				// AMSGrad: keep running maximum of ‖v‖²
-				if self.config.use_amsgrad && new_v_norm_sq > v_max_norm_sq {
-					manifold.copy_tangent(&mut v_max, &v);
-					v_max_norm_sq = new_v_norm_sq;
-				}
-			}
-
-			// -- D. Bias Correction and Search Direction --
-			let bias1 = T::one() - <T as Scalar>::from_f64(self.config.beta1.to_f64().powf(t));
-			let bias2 = T::one() - <T as Scalar>::from_f64(self.config.beta2.to_f64().powf(t));
-
-			let v_to_use = if self.config.use_amsgrad { &v_max } else { &v };
-
-			let v_norm = manifold.norm(&current_point, v_to_use, &mut man_ws);
-			let v_hat_norm = v_norm / <T as Float>::sqrt(bias2);
-
-			let m_hat_scale = T::one() / bias1;
-			let step_scale = T::one() / (v_hat_norm + self.config.epsilon);
-
-			// direction = −lr · (m / bias1) / (‖v̂‖ + ε)
-			manifold.copy_tangent(&mut direction, &m);
+			// ── Step −α m̂ / (√v̂ + ε) ────────────────────────────────────
+			manifold.copy_tangent(&mut direction, &first_moment);
 			manifold.scale_tangent(
-				-self.config.learning_rate * m_hat_scale * step_scale,
+				-learning_rate / ((T::one() - beta1_pow) * (Float::sqrt(v_hat) + epsilon)),
 				&mut direction,
 			);
+			let step_norm = manifold.norm(&point, &direction, &mut man_ws);
+			std::mem::swap(&mut previous_point, &mut point);
+			manifold.retract(&previous_point, &direction, &mut point, &mut man_ws);
 
-			// -- E. Retraction (Update Position) --
-			// Swap current → previous (O(1)), then retract directly
-			// into current_point.  Eliminates candidate_point entirely.
-			std::mem::swap(&mut previous_point, &mut current_point);
-			manifold.retract(&previous_point, &direction, &mut current_point, &mut man_ws);
-
-			// -- F. Evaluate New State --
-			let prev_cost = current_cost;
-			current_cost = problem.cost_and_gradient(
+			status.previous_cost = Some(cost);
+			cost = problem.cost_and_gradient(
 				manifold,
-				&current_point,
+				&point,
 				&mut gradient,
 				&mut prob_ws,
 				&mut man_ws,
 			);
-			fn_evals += 1;
-			grad_evals += 1;
-			grad_norm = manifold.norm(&current_point, &gradient, &mut man_ws);
-			iteration += 1;
-
-			// -- G. Stopping Criteria Check --
-			if grad_norm <= grad_tol {
-				termination = TerminationReason::Converged;
-			} else if let Some(val_tol) = stopping_criterion.function_tolerance {
-				if <T as Float>::abs(current_cost - prev_cost) < val_tol {
-					termination = TerminationReason::Converged;
-				}
-			} else if let Some(target) = stopping_criterion.target_value {
-				if current_cost <= target {
-					termination = TerminationReason::TargetReached;
-				}
-			} else if let Some(max_time) = stopping_criterion.max_time {
-				if start_time.elapsed() >= max_time {
-					termination = TerminationReason::MaxTime;
-				}
-			} else if let Some(max_fn) = stopping_criterion.max_function_evaluations {
-				if fn_evals >= max_fn {
-					termination = TerminationReason::MaxFunctionEvaluations;
-				}
-			}
+			grad_norm = manifold.norm(&point, &gradient, &mut man_ws);
+			status.iteration += 1;
+			status.function_evaluations += 1;
+			status.cost = cost;
+			status.gradient_norm = grad_norm;
+			status.step_norm = Some(step_norm);
+			status.elapsed = start_time.elapsed();
+			termination = stopping_criterion.check(&status);
 		}
 
-		// ════════════════════════════════════════════════════════════════════
-		// 4. Return Results
-		// ════════════════════════════════════════════════════════════════════
 		SolverResult::new(
-			current_point,
-			current_cost,
-			iteration,
+			point,
+			cost,
+			status.iteration,
 			start_time.elapsed(),
-			termination,
+			termination.unwrap_or(TerminationReason::MaxIterations),
 		)
+		.with_function_evaluations(status.function_evaluations)
+		.with_gradient_evaluations(status.function_evaluations)
 		.with_gradient_norm(grad_norm)
-		.with_function_evaluations(fn_evals)
-		.with_gradient_evaluations(grad_evals)
 	}
 }

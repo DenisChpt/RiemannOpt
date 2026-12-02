@@ -19,15 +19,23 @@ use crate::{
 //  Orthogonal Procrustes
 // ════════════════════════════════════════════════════════════════════════════
 
+/// Orthogonal Procrustes problem
+///
+/// ```text
+/// min_{X ∈ St(n, p)}  ½ ‖AX − B‖²_F,
+/// ```
+///
+/// for A of shape m×n and B of shape m×p, computed from AᵀA and AᵀB.
 #[derive(Debug, Clone)]
 pub struct OrthogonalProcrustes<T: Scalar, B: LinAlgBackend<T>> {
-	pub a: B::Matrix,
-	pub b: B::Matrix,
+	a: B::Matrix,
+	b: B::Matrix,
 	ata: B::Matrix,
 	atb: B::Matrix,
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> OrthogonalProcrustes<T, B> {
+	/// Creates the problem for A (m×n) and B (m×p).
 	pub fn new(a: B::Matrix, b: B::Matrix) -> Self {
 		debug_assert_eq!(
 			a.nrows(),
@@ -40,26 +48,24 @@ impl<T: Scalar, B: LinAlgBackend<T>> OrthogonalProcrustes<T, B> {
 		atb.gemm_at(T::one(), a.as_view(), b.as_view(), T::zero());
 		Self { a, b, ata, atb }
 	}
+
+	/// The matrix A (m×n).
+	pub const fn a(&self) -> &B::Matrix {
+		&self.a
+	}
+
+	/// The matrix B (m×p).
+	pub const fn b(&self) -> &B::Matrix {
+		&self.b
+	}
 }
 
+/// Workspace of [`OrthogonalProcrustes`].
 pub struct ProcrustesWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	egrad: B::Matrix,
 	ehvp: B::Matrix,
 	_phantom: PhantomData<T>,
 }
-
-impl<T: Scalar, B: LinAlgBackend<T>> Default for ProcrustesWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			egrad: B::Matrix::zeros(0, 0),
-			ehvp: B::Matrix::zeros(0, 0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for ProcrustesWorkspace<T, B> where B::Matrix: Send {}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for ProcrustesWorkspace<T, B> where B::Matrix: Sync {}
 
 impl<T, B, M> Problem<T, M> for OrthogonalProcrustes<T, B>
 where
@@ -158,24 +164,34 @@ where
 //  Orthogonal ICA
 // ════════════════════════════════════════════════════════════════════════════
 
-/// Contrast function for ICA.
+/// Contrast function G of FastICA-type objectives (Hyvärinen, 1999).
 #[derive(Debug, Clone, Copy)]
 pub enum ICAContrast {
+	/// G(u) = log cosh u.
 	LogCosh,
+	/// G(u) = −exp(−u²/2).
 	Exp,
+	/// G(u) = u⁴/4.
 	Kurtosis,
 }
 
 impl ICAContrast {
+	/// The contrast G(u).
 	#[inline]
 	pub fn g<T: Scalar>(self, u: T) -> T {
 		match self {
-			Self::LogCosh => u.cosh().ln(),
+			// log cosh u = |u| + log1p(e^{−2|u|}) − log 2, which does not
+			// overflow for |u| ≳ 710 unlike cosh.
+			Self::LogCosh => {
+				let a = u.abs();
+				a + (-(a + a)).exp().ln_1p() - <T as Scalar>::from_f64(std::f64::consts::LN_2)
+			}
 			Self::Exp => -(u * u * <T as Scalar>::from_f64(0.5)).exp(),
 			Self::Kurtosis => u * u * u * u * <T as Scalar>::from_f64(0.25),
 		}
 	}
 
+	/// The derivative G'(u).
 	#[inline]
 	pub fn g_prime<T: Scalar>(self, u: T) -> T {
 		match self {
@@ -184,17 +200,41 @@ impl ICAContrast {
 			Self::Kurtosis => u * u * u,
 		}
 	}
+
+	/// The second derivative G''(u).
+	#[inline]
+	pub fn g_second<T: Scalar>(self, u: T) -> T {
+		match self {
+			Self::LogCosh => {
+				let t = u.tanh();
+				T::one() - t * t
+			}
+			Self::Exp => (T::one() - u * u) * (-(u * u) * <T as Scalar>::from_f64(0.5)).exp(),
+			Self::Kurtosis => <T as Scalar>::from_f64(3.0) * u * u,
+		}
+	}
 }
 
+/// ICA with orthonormal demixing vectors (FastICA's objective, Hyvärinen
+/// 1999):
+///
+/// ```text
+/// min_{W ∈ St(n, p)}  −(1/m) Σ_k Σ_j G(w_kᵀ x_j)
+/// ```
+///
+/// for whitened data X = [x_1 … x_m] and a contrast G.
 #[derive(Debug, Clone)]
 pub struct OrthogonalICA<T: Scalar, B: LinAlgBackend<T>> {
-	pub data: B::Matrix,
+	data: B::Matrix,
+	/// The contrast G.
 	pub contrast: ICAContrast,
 	inv_m: T,
 	_phantom: PhantomData<B>,
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> OrthogonalICA<T, B> {
+	/// Creates the problem for whitened samples, the columns of `data`
+	/// (n×m).
 	pub fn new(data: B::Matrix, contrast: ICAContrast) -> Self {
 		let m = data.ncols();
 		Self {
@@ -204,26 +244,21 @@ impl<T: Scalar, B: LinAlgBackend<T>> OrthogonalICA<T, B> {
 			_phantom: PhantomData,
 		}
 	}
-}
 
-pub struct ICAWorkspace<T: Scalar, B: LinAlgBackend<T>> {
-	wtx: B::Matrix,
-	egrad: B::Matrix,
-	_phantom: PhantomData<T>,
-}
-
-impl<T: Scalar, B: LinAlgBackend<T>> Default for ICAWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			wtx: B::Matrix::zeros(0, 0),
-			egrad: B::Matrix::zeros(0, 0),
-			_phantom: PhantomData,
-		}
+	/// The whitened samples X (n×m), one per column.
+	pub const fn data(&self) -> &B::Matrix {
+		&self.data
 	}
 }
 
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for ICAWorkspace<T, B> where B::Matrix: Send {}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for ICAWorkspace<T, B> where B::Matrix: Sync {}
+/// Workspace of [`OrthogonalICA`].
+pub struct ICAWorkspace<T: Scalar, B: LinAlgBackend<T>> {
+	wtx: B::Matrix,
+	vtx: B::Matrix,
+	egrad: B::Matrix,
+	ehvp: B::Matrix,
+	_phantom: PhantomData<T>,
+}
 
 impl<T, B, M> Problem<T, M> for OrthogonalICA<T, B>
 where
@@ -239,7 +274,9 @@ where
 		let n = proto_point.nrows();
 		ICAWorkspace {
 			wtx: B::Matrix::zeros(p, m),
+			vtx: B::Matrix::zeros(p, m),
 			egrad: B::Matrix::zeros(n, p),
+			ehvp: B::Matrix::zeros(n, p),
 			_phantom: PhantomData,
 		}
 	}
@@ -306,6 +343,50 @@ where
 		manifold.euclidean_to_riemannian_gradient(point, &ws.egrad, gradient, manifold_ws);
 		cost
 	}
+	/// ∇²f(W)\[V\] = −(1/m) X (G''(WᵀX) ⊙ VᵀX)ᵀ.
+	fn riemannian_hessian_vector_product(
+		&self,
+		manifold: &M,
+		point: &M::Point,
+		vector: &M::TangentVector,
+		result: &mut M::TangentVector,
+		ws: &mut Self::Workspace,
+		manifold_ws: &mut M::Workspace,
+	) {
+		let p = point.ncols();
+		let m = self.data.ncols();
+		ws.wtx
+			.gemm_at(T::one(), point.as_view(), self.data.as_view(), T::zero());
+		ws.vtx
+			.gemm_at(T::one(), vector.as_view(), self.data.as_view(), T::zero());
+		for k in 0..p {
+			for j in 0..m {
+				let s = ws.wtx.get(k, j);
+				*ws.vtx.get_mut(k, j) = self.contrast.g_second(s) * ws.vtx.get(k, j);
+				*ws.wtx.get_mut(k, j) = self.contrast.g_prime(s);
+			}
+		}
+		ws.egrad.gemm_bt(
+			-self.inv_m,
+			self.data.as_view(),
+			ws.wtx.as_view(),
+			T::zero(),
+		);
+		ws.ehvp.gemm_bt(
+			-self.inv_m,
+			self.data.as_view(),
+			ws.vtx.as_view(),
+			T::zero(),
+		);
+		manifold.euclidean_to_riemannian_hessian(
+			point,
+			&ws.egrad,
+			&ws.ehvp,
+			vector,
+			result,
+			manifold_ws,
+		);
+	}
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> OrthogonalICA<T, B> {
@@ -333,14 +414,26 @@ impl<T: Scalar, B: LinAlgBackend<T>> OrthogonalICA<T, B> {
 //  Ordered Brockett Cost
 // ════════════════════════════════════════════════════════════════════════════
 
+/// Brockett cost with distinct weights
+///
+/// ```text
+/// min_{X ∈ St(n, p)}  −tr(XᵀAX N) = −Σ_k w_k x_kᵀ A x_k,   N = diag(w),
+/// ```
+///
+/// for a symmetric A and weights w₁ > … > w_p > 0: unlike the Grassmann
+/// Brockett cost, its minimisers are the dominant eigenvectors themselves,
+/// in order (Brockett, 1991).
 #[derive(Debug, Clone)]
 pub struct OrderedBrockett<T: Scalar, B: LinAlgBackend<T>> {
+	/// The symmetric matrix A.
 	pub a: B::Matrix,
+	/// The weights w, decreasing and positive.
 	pub weights: B::Vector,
 	_phantom: PhantomData<B>,
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> OrderedBrockett<T, B> {
+	/// Creates the problem for a symmetric `a` and decreasing positive weights.
 	pub fn new(a: B::Matrix, weights: B::Vector) -> Self {
 		debug_assert_eq!(a.nrows(), a.ncols(), "A must be square");
 		Self {
@@ -350,39 +443,20 @@ impl<T: Scalar, B: LinAlgBackend<T>> OrderedBrockett<T, B> {
 		}
 	}
 
+	/// Creates the problem with the weights (p, p − 1, …, 1).
 	pub fn with_default_weights(a: B::Matrix, p: usize) -> Self {
 		let weights = B::Vector::from_fn(p, |i| <T as RealScalar>::from_usize(p - i));
 		Self::new(a, weights)
 	}
 }
 
+/// Workspace of [`OrderedBrockett`].
 pub struct OrderedBrockettWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	ax: B::Matrix,
 	egrad: B::Matrix,
 	axi: B::Matrix,
 	ehvp: B::Matrix,
 	_phantom: PhantomData<T>,
-}
-
-impl<T: Scalar, B: LinAlgBackend<T>> Default for OrderedBrockettWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			ax: B::Matrix::zeros(0, 0),
-			egrad: B::Matrix::zeros(0, 0),
-			axi: B::Matrix::zeros(0, 0),
-			ehvp: B::Matrix::zeros(0, 0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for OrderedBrockettWorkspace<T, B> where
-	B::Matrix: Send
-{
-}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for OrderedBrockettWorkspace<T, B> where
-	B::Matrix: Sync
-{
 }
 
 impl<T, B, M> Problem<T, M> for OrderedBrockett<T, B>

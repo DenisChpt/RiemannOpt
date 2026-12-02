@@ -204,16 +204,8 @@ pub struct Tape {
 impl Tape {
 	/// Creates an empty tape.
 	#[inline]
-	pub fn new() -> Self {
+	pub const fn new() -> Self {
 		Self { ops: Vec::new() }
-	}
-
-	/// Creates a tape with pre-allocated capacity.
-	#[inline]
-	pub fn with_capacity(cap: usize) -> Self {
-		Self {
-			ops: Vec::with_capacity(cap),
-		}
 	}
 
 	/// Appends an operation.
@@ -226,18 +218,6 @@ impl Tape {
 	#[inline]
 	pub fn ops(&self) -> &[Op] {
 		&self.ops
-	}
-
-	/// Number of recorded operations.
-	#[inline]
-	pub fn len(&self) -> usize {
-		self.ops.len()
-	}
-
-	/// Whether the tape is empty.
-	#[inline]
-	pub fn is_empty(&self) -> bool {
-		self.ops.is_empty()
 	}
 
 	/// Clears all operations, retaining allocated capacity.

@@ -5,31 +5,48 @@ authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Python bindings for RiemannOpt"
+# Built and published as a Python wheel by maturin.
+publish = false
 
 [lib]
-name = "riemannopt"
 crate-type = ["cdylib"]
+# Tested from Python (`pytest`): a Rust test harness would have to link
+# against libpython.
+test = false
+doctest = false
 
 [dependencies]
 riemannopt-core = { path = "../riemannopt-core", features = ["faer-backend"] }
 riemannopt-autodiff = { path = "../riemannopt-autodiff" }
-pyo3 = { workspace = true, features = ["extension-module"] }
+pyo3 = { workspace = true }
 numpy = { workspace = true }
+rand = { workspace = true }
 
 [lints.rust]
-# Python bindings require unsafe for PyArray::as_array_mut etc.
-unsafe_code = "allow"
-missing_docs = "allow"
+unsafe_code = "deny"
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+# The exceptions of the workspace (see its Cargo.toml); docstrings, moreover,
+# follow Python conventions, not rustdoc's.
+doc_markdown = "allow"
+many_single_char_names = "allow"
+similar_names = "allow"
+cast_precision_loss = "allow"
+suboptimal_flops = "allow"
 module_name_repetitions = "allow"
 must_use_candidate = "allow"
+# pub(crate) marks the items as internal to the extension, as rustc's
+# unreachable_pub prefers.
+redundant_pub_crate = "allow"
+# Errors are ValueErrors for invalid arguments, documented on the Python side.
 missing_errors_doc = "allow"
-missing_panics_doc = "allow"
-# PyO3 generates code that triggers these
+# PyO3 functions take arguments by value, and methods &self even when they
+# need no state.
 needless_pass_by_value = "allow"
 unused_self = "allow"
 too_many_arguments = "allow"

@@ -10,14 +10,17 @@
 //! - [`manifold`]: [`Manifold`] trait + implementations (Sphere, Stiefel, Grassmann, …)
 //! - [`problem`]: [`Problem`] trait for cost functions on manifolds
 //! - [`solver`]: [`Solver`] trait + solvers (SGD, Adam, L-BFGS, CG, Trust-Region, …)
-//! - [`error`]: Error types
-//! - [`types`]: [`Scalar`] trait and numerical constants
+//! - [`preconditioner`]: approximations of the inverse Hessian for the solvers
+//! - [`types`]: the [`Scalar`] trait
 
-#![cfg_attr(not(feature = "std"), no_std)]
+#[cfg(not(any(feature = "faer-backend", feature = "nalgebra-backend")))]
+compile_error!(
+	"riemannopt-core needs a linear algebra backend: enable `faer-backend` or `nalgebra-backend`"
+);
 
-pub mod error;
 pub mod linalg;
 pub mod manifold;
+pub mod preconditioner;
 pub mod problem;
 pub mod solver;
 pub mod types;
@@ -26,7 +29,6 @@ pub mod types;
 // Top-level re-exports
 // ────────────────────────────────────────────────────────────────────────────
 
-pub use error::{ManifoldError, OptimizerError, Result};
 pub use manifold::Manifold;
 pub use problem::Problem;
 pub use solver::{Solver, SolverResult, StoppingCriterion, TerminationReason};
@@ -38,8 +40,10 @@ pub use types::Scalar;
 
 /// Convenient wildcard import for common types and traits.
 pub mod prelude {
-	pub use crate::error::{ManifoldError, OptimizerError, Result};
 	pub use crate::manifold::Manifold;
+	pub use crate::preconditioner::{
+		IdentityPreconditioner, JacobiPreconditioner, LbfgsPreconditioner, Preconditioner,
+	};
 	pub use crate::problem::{CountingProblem, Problem, QuadraticCost};
 
 	// Problem implementations
@@ -58,14 +62,19 @@ pub mod prelude {
 		ICAContrast, OrderedBrockett, OrthogonalICA, OrthogonalProcrustes,
 	};
 	pub use crate::solver::{
-		Adam, AdamConfig, CGConfig, ConjugateGradient, LBFGSConfig, MomentumMethod, Newton,
-		NewtonConfig, SGDConfig, Solver, SolverResult, StoppingCriterion, TerminationReason,
-		TrustRegion, TrustRegionConfig, LBFGS, SGD,
+		Adam, AdamConfig, CGConfig, ConjugateGradient, LBFGS, LBFGSConfig, MomentumMethod, Newton,
+		NewtonConfig, SGD, SGDConfig, Solver, SolverResult, StoppingCriterion, TerminationReason,
+		TrustRegion, TrustRegionConfig,
 	};
 	pub use crate::types::Scalar;
 
 	// Manifold implementations
 	pub use crate::manifold::{
-		Euclidean, FixedRank, Grassmann, Hyperbolic, Oblique, Product, Sphere, Stiefel, SPD,
+		Euclidean, FixedRank, Grassmann, Hyperbolic, Oblique, Product, SPD, Sphere, Stiefel,
 	};
 }
+
+/// The examples of the README, run as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

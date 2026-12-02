@@ -13,7 +13,7 @@ pub mod psd_cone;
 pub mod spd;
 pub mod sphere;
 pub mod stiefel;
-pub mod utils;
+mod utils;
 
 // Re-export manifold types at module level
 pub use euclidean::Euclidean;
@@ -31,15 +31,15 @@ use crate::types::Scalar;
 use num_traits::Float;
 use std::fmt::Debug;
 
-/// Trait for Riemannian manifolds.
+/// A Riemannian manifold, with the operations that optimisation solvers need.
 ///
-/// # Type Parameters
-///
-/// - `T`: The scalar type (f32 or f64)
-/// - `D`: The dimension type of the manifold's representation
-///
+/// `T` is the scalar type. Points and tangent vectors are stored in the
+/// types the manifold chooses (vectors, matrices, factorisations, tuples);
+/// every operation writes into a caller-provided buffer and draws its
+/// scratch space from [`Manifold::Workspace`], so that none allocates.
+/// Dimensions are checked with debug assertions only.
 pub trait Manifold<T: Scalar>: Debug + Send + Sync {
-	/// The type of data for a point (e.g., linalg::Vec<T> or linalg::Mat<T>).
+	/// The type of data for a point (e.g., `linalg::Vec<T>` or `linalg::Mat<T>`).
 	type Point: Clone + Debug + Send + Sync;
 	/// The type of data for a tangent vector.
 	type TangentVector: Clone + Debug + Send + Sync;
@@ -48,16 +48,12 @@ pub trait Manifold<T: Scalar>: Debug + Send + Sync {
 	/// Manifolds that need temporary buffers define a concrete
 	/// workspace type here. Manifolds with no extra buffer needs use `()`,
 	/// which is a zero-sized type — the compiler eliminates it entirely.
-	type Workspace: Default + Send + Sync;
+	type Workspace: Send + Sync;
 
 	/// Creates a workspace sized for the given prototype point.
 	///
-	/// The default implementation returns `Default::default()`, which is
-	/// a no-op for `()`.
-	#[inline]
-	fn create_workspace(&self, _proto_point: &Self::Point) -> Self::Workspace {
-		Self::Workspace::default()
-	}
+	/// Called once, before any hot-path operation that takes the workspace.
+	fn create_workspace(&self, proto_point: &Self::Point) -> Self::Workspace;
 	/// Returns a human-readable name for the manifold.
 	fn name(&self) -> &str;
 
@@ -213,10 +209,10 @@ pub trait Manifold<T: Scalar>: Debug + Send + Sync {
 		ws: &mut Self::Workspace,
 	);
 
-	/// Computes the inverse retraction (logarithmic map).
-	///
-	/// This is the inverse of the retraction, mapping from the manifold
-	/// back to the tangent space.
+	/// Inverse of [`retract`](Manifold::retract): the tangent vector v at
+	/// `point` with R_point(v) = `other`, where it exists (near `point`). It
+	/// is the logarithmic map only for manifolds whose retraction is the
+	/// exponential map.
 	///
 	/// # Arguments
 	///
@@ -242,6 +238,12 @@ pub trait Manifold<T: Scalar>: Debug + Send + Sync {
 	/// * `point` - A point on the manifold
 	/// * `euclidean_grad` - The Euclidean gradient at `point`
 	/// * `result` - Pre-allocated output buffer for the Riemannian gradient
+	///
+	/// # Default Implementation
+	///
+	/// The orthogonal projection of ∇f onto T_p M: the Riemannian gradient
+	/// on a Riemannian submanifold of a Euclidean space (induced metric).
+	/// Manifolds with another metric override it.
 	#[inline]
 	fn euclidean_to_riemannian_gradient(
 		&self,
@@ -253,19 +255,20 @@ pub trait Manifold<T: Scalar>: Debug + Send + Sync {
 		self.project_tangent(point, euclidean_grad, result, ws);
 	}
 
-	/// Converts an Euclidean Hessian-vector product to the Riemannian Hessian-vector product.
+	/// Converts a Euclidean Hessian-vector product to the Riemannian one.
 	///
-	/// Given the Euclidean gradient ∇f, the Euclidean Hessian-vector product ∇²f[ξ],
-	/// and a tangent vector ξ ∈ T_p ℳ, computes the Riemannian Hessian-vector product
-	/// Hess f[ξ] which accounts for the manifold curvature.
+	/// Given the Euclidean gradient ∇f, the Euclidean Hessian-vector
+	/// product ∇²f\[ξ\] and the tangent vector ξ ∈ T_p ℳ, computes
+	/// Hess f(p)\[ξ\]. On a Riemannian submanifold of a Euclidean space,
 	///
-	/// # Default Implementation
+	/// ```text
+	/// Hess f(p)[ξ] = P_p(∇²f(p)[ξ]) + W_p(ξ, P_p^⊥ ∇f(p)),
+	/// ```
 	///
-	/// Projects the Euclidean Hessian-vector product onto the tangent space.
-	/// This is exact for Euclidean space and a reasonable approximation for
-	/// manifolds where the curvature correction is small. Manifolds with
-	/// significant curvature (Grassmann, Stiefel, Sphere) should override this.
-	#[inline]
+	/// where the Weingarten map W_p carries the curvature and only sees the
+	/// normal component of the gradient (Absil, Mahony & Trumpf, *An
+	/// extrinsic look at the Riemannian Hessian*, 2013). Projecting ∇²f\[ξ\]
+	/// alone is therefore wrong on curved manifolds, and there is no default.
 	fn euclidean_to_riemannian_hessian(
 		&self,
 		point: &Self::Point,
@@ -274,17 +277,16 @@ pub trait Manifold<T: Scalar>: Debug + Send + Sync {
 		tangent_vector: &Self::TangentVector,
 		result: &mut Self::TangentVector,
 		ws: &mut Self::Workspace,
-	) {
-		// Default: just project the Euclidean HVP onto the tangent space
-		let _ = euclidean_grad;
-		let _ = tangent_vector;
-		self.project_tangent(point, euclidean_hvp, result, ws);
-	}
+	);
 
-	/// Performs parallel transport of a vector along a retraction.
+	/// Vector transport of `vector` ∈ T_from ℳ to T_to ℳ.
 	///
-	/// Parallel transport moves a tangent vector from one point to another
-	/// while preserving its "direction" in a manifold-specific sense.
+	/// A vector transport is linear in `vector`, lands in T_to ℳ and is the
+	/// identity when `from == to` (Absil, Mahony & Sepulchre, 2008, §8.1).
+	/// Solvers use it to combine tangent vectors from successive iterates.
+	/// Each manifold documents its choice: the exact parallel transport of
+	/// its metric when it is cheap (sphere, oblique), otherwise a cheaper
+	/// transport such as the orthogonal projection onto T_to ℳ.
 	///
 	/// # Arguments
 	///
@@ -295,10 +297,10 @@ pub trait Manifold<T: Scalar>: Debug + Send + Sync {
 	///
 	/// # Default Implementation
 	///
-	/// The default implementation uses vector transport by projection,
-	/// which may not be true parallel transport but is often sufficient.
+	/// Orthogonal projection onto T_to ℳ, a valid vector transport for
+	/// Riemannian submanifolds of a Euclidean space.
 	#[inline]
-	fn parallel_transport(
+	fn vector_transport(
 		&self,
 		_from: &Self::Point,
 		to: &Self::Point,
@@ -317,7 +319,7 @@ pub trait Manifold<T: Scalar>: Debug + Send + Sync {
 	/// # Arguments
 	///
 	/// * `result` - Pre-allocated output buffer for the random point
-	fn random_point(&self, result: &mut Self::Point);
+	fn random_point<R: rand::Rng + ?Sized>(&self, rng: &mut R, result: &mut Self::Point);
 
 	/// Generates a random tangent vector at a given point.
 	///
@@ -329,7 +331,12 @@ pub trait Manifold<T: Scalar>: Debug + Send + Sync {
 	/// # Returns
 	///
 	/// A random tangent vector at `point` with unit norm.
-	fn random_tangent(&self, point: &Self::Point, result: &mut Self::TangentVector);
+	fn random_tangent<R: rand::Rng + ?Sized>(
+		&self,
+		point: &Self::Point,
+		rng: &mut R,
+		result: &mut Self::TangentVector,
+	);
 
 	/// Computes the geodesic distance between two points.
 	///
@@ -340,29 +347,8 @@ pub trait Manifold<T: Scalar>: Debug + Send + Sync {
 	///
 	/// # Returns
 	///
-	/// The geodesic distance d(x, y).
-	///
-	/// # Default Implementation
-	///
-	/// Uses the norm of the logarithmic map.
+	/// The geodesic distance d(x, y) of the metric. Cold path: may allocate.
 	fn distance(&self, x: &Self::Point, y: &Self::Point) -> T;
-
-	/// Checks if the manifold has a closed-form exponential map.
-	///
-	/// Some manifolds (like spheres) have efficient closed-form exponential
-	/// maps, while others require numerical approximation.
-	#[inline]
-	fn has_exact_exp_log(&self) -> bool {
-		false
-	}
-
-	/// Checks if the manifold has curvature.
-	///
-	/// Flat manifolds (like Euclidean space) have zero curvature.
-	#[inline]
-	fn is_flat(&self) -> bool {
-		false
-	}
 
 	// ============================================================================
 	// Vector Operations for Optimization
@@ -407,18 +393,12 @@ pub trait Manifold<T: Scalar>: Debug + Send + Sync {
 	// Copy operations (for solvers that swap buffers)
 	// ════════════════════════════════════════════════════════════════════════
 
-	/// Copies `src` into `dst` in-place (overwrites dst contents).
+	/// Copies `src` into `dst` without allocating.
 	///
-	/// Default uses `Clone::clone_from`. Override for zero-alloc backends
-	/// where the underlying storage supports in-place memcpy.
-	#[inline]
-	fn copy_point(&self, dst: &mut Self::Point, src: &Self::Point) {
-		dst.clone_from(src);
-	}
+	/// No default is provided: `Clone::clone_from` would allocate for the
+	/// backend types, which do not specialise it.
+	fn copy_point(&self, dst: &mut Self::Point, src: &Self::Point);
 
-	/// Copies `src` into `dst` in-place (overwrites dst contents).
-	#[inline]
-	fn copy_tangent(&self, dst: &mut Self::TangentVector, src: &Self::TangentVector) {
-		dst.clone_from(src);
-	}
+	/// Copies `src` into `dst` without allocating.
+	fn copy_tangent(&self, dst: &mut Self::TangentVector, src: &Self::TangentVector);
 }

@@ -5,10 +5,11 @@
 //! These benchmarks serve as a regression baseline.  Any significant
 //! slowdown after a refactor should be investigated.
 
-use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
+use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 
 use riemannopt_core::linalg::{FaerBackend, LinAlgBackend, MatrixOps};
 use riemannopt_core::manifold::{Euclidean, Grassmann, Manifold, Sphere, Stiefel};
+use riemannopt_core::preconditioner::IdentityPreconditioner;
 use riemannopt_core::prelude::*;
 
 type B = FaerBackend;
@@ -50,7 +51,15 @@ fn bench_rosenbrock_lbfgs(c: &mut Criterion) {
 			let stop = StoppingCriterion::new()
 				.with_max_iterations(200)
 				.with_gradient_tolerance(1e-8);
-			b.iter(|| solver.solve(&problem, &euclidean, &point, &stop));
+			b.iter(|| {
+				solver.solve(
+					&problem,
+					&euclidean,
+					&point,
+					&mut IdentityPreconditioner,
+					&stop,
+				)
+			});
 		});
 	}
 	group.finish();
@@ -65,11 +74,19 @@ fn bench_rayleigh_lbfgs(c: &mut Criterion) {
 			let problem = RayleighQuotient::<f64, B>::new(a);
 			let mut solver = LBFGS::new(LBFGSConfig::new());
 			let mut point = sphere.allocate_point();
-			sphere.random_point(&mut point);
+			sphere.random_point(&mut rand::rng(), &mut point);
 			let stop = StoppingCriterion::new()
 				.with_max_iterations(200)
 				.with_gradient_tolerance(1e-6);
-			b.iter(|| solver.solve(&problem, &sphere, &point, &stop));
+			b.iter(|| {
+				solver.solve(
+					&problem,
+					&sphere,
+					&point,
+					&mut IdentityPreconditioner,
+					&stop,
+				)
+			});
 		});
 	}
 	group.finish();
@@ -84,11 +101,19 @@ fn bench_rayleigh_trust_region(c: &mut Criterion) {
 			let problem = RayleighQuotient::<f64, B>::new(a);
 			let mut solver = TrustRegion::with_default_config();
 			let mut point = sphere.allocate_point();
-			sphere.random_point(&mut point);
+			sphere.random_point(&mut rand::rng(), &mut point);
 			let stop = StoppingCriterion::new()
 				.with_max_iterations(100)
 				.with_gradient_tolerance(1e-6);
-			b.iter(|| solver.solve(&problem, &sphere, &point, &stop));
+			b.iter(|| {
+				solver.solve(
+					&problem,
+					&sphere,
+					&point,
+					&mut IdentityPreconditioner,
+					&stop,
+				)
+			});
 		});
 	}
 	group.finish();
@@ -107,7 +132,15 @@ fn bench_ridge_regression_lbfgs(c: &mut Criterion) {
 			let stop = StoppingCriterion::new()
 				.with_max_iterations(100)
 				.with_gradient_tolerance(1e-8);
-			b.iter(|| solver.solve(&problem, &euclidean, &point, &stop));
+			b.iter(|| {
+				solver.solve(
+					&problem,
+					&euclidean,
+					&point,
+					&mut IdentityPreconditioner,
+					&stop,
+				)
+			});
 		});
 	}
 	group.finish();
@@ -117,25 +150,29 @@ fn bench_procrustes_lbfgs(c: &mut Criterion) {
 	let mut group = c.benchmark_group("procrustes_lbfgs");
 	for &(n, p) in &[(10, 3), (30, 5), (50, 10)] {
 		let label = format!("{n}x{p}");
-		group.bench_with_input(
-			BenchmarkId::new("size", &label),
-			&(n, p),
-			|b, &(n, p)| {
-				use rand::RngExt;
-				let mut rng = rand::rng();
-				let a = Mat64::from_fn(n, n, |_, _| rng.random_range(-1.0..1.0));
-				let b_mat = Mat64::from_fn(n, p, |_, _| rng.random_range(-1.0..1.0));
-				let stiefel = Stiefel::<f64, B>::new(n, p);
-				let problem = OrthogonalProcrustes::<f64, B>::new(a, b_mat);
-				let mut solver = LBFGS::new(LBFGSConfig::new());
-				let mut point = stiefel.allocate_point();
-				stiefel.random_point(&mut point);
-				let stop = StoppingCriterion::new()
-					.with_max_iterations(200)
-					.with_gradient_tolerance(1e-6);
-				b.iter(|| solver.solve(&problem, &stiefel, &point, &stop));
-			},
-		);
+		group.bench_with_input(BenchmarkId::new("size", &label), &(n, p), |b, &(n, p)| {
+			use rand::RngExt;
+			let mut rng = rand::rng();
+			let a = Mat64::from_fn(n, n, |_, _| rng.random_range(-1.0..1.0));
+			let b_mat = Mat64::from_fn(n, p, |_, _| rng.random_range(-1.0..1.0));
+			let stiefel = Stiefel::<f64, B>::new(n, p);
+			let problem = OrthogonalProcrustes::<f64, B>::new(a, b_mat);
+			let mut solver = LBFGS::new(LBFGSConfig::new());
+			let mut point = stiefel.allocate_point();
+			stiefel.random_point(&mut rand::rng(), &mut point);
+			let stop = StoppingCriterion::new()
+				.with_max_iterations(200)
+				.with_gradient_tolerance(1e-6);
+			b.iter(|| {
+				solver.solve(
+					&problem,
+					&stiefel,
+					&point,
+					&mut IdentityPreconditioner,
+					&stop,
+				)
+			});
+		});
 	}
 	group.finish();
 }
@@ -144,22 +181,26 @@ fn bench_brockett_grassmann_lbfgs(c: &mut Criterion) {
 	let mut group = c.benchmark_group("brockett_grassmann_lbfgs");
 	for &(n, p) in &[(10, 2), (30, 5), (50, 10)] {
 		let label = format!("{n}x{p}");
-		group.bench_with_input(
-			BenchmarkId::new("size", &label),
-			&(n, p),
-			|b, &(n, p)| {
-				let a = random_spd(n);
-				let grassmann = Grassmann::<f64, B>::new(n, p);
-				let problem = BrockettCost::<f64, B>::new(a);
-				let mut solver = LBFGS::new(LBFGSConfig::new());
-				let mut point = grassmann.allocate_point();
-				grassmann.random_point(&mut point);
-				let stop = StoppingCriterion::new()
-					.with_max_iterations(200)
-					.with_gradient_tolerance(1e-6);
-				b.iter(|| solver.solve(&problem, &grassmann, &point, &stop));
-			},
-		);
+		group.bench_with_input(BenchmarkId::new("size", &label), &(n, p), |b, &(n, p)| {
+			let a = random_spd(n);
+			let grassmann = Grassmann::<f64, B>::new(n, p);
+			let problem = BrockettCost::<f64, B>::new(a);
+			let mut solver = LBFGS::new(LBFGSConfig::new());
+			let mut point = grassmann.allocate_point();
+			grassmann.random_point(&mut rand::rng(), &mut point);
+			let stop = StoppingCriterion::new()
+				.with_max_iterations(200)
+				.with_gradient_tolerance(1e-6);
+			b.iter(|| {
+				solver.solve(
+					&problem,
+					&grassmann,
+					&point,
+					&mut IdentityPreconditioner,
+					&stop,
+				)
+			});
+		});
 	}
 	group.finish();
 }
@@ -176,14 +217,12 @@ fn bench_cost_gradient_rayleigh(c: &mut Criterion) {
 			let a = random_spd(n);
 			let problem = RayleighQuotient::<f64, B>::new(a);
 			let mut point = sphere.allocate_point();
-			sphere.random_point(&mut point);
+			sphere.random_point(&mut rand::rng(), &mut point);
 			let mut grad = sphere.allocate_tangent();
 			let mut prob_ws = problem.create_workspace(&sphere, &point);
 			let mut man_ws = sphere.create_workspace(&point);
 			b.iter(|| {
-				problem.cost_and_gradient(
-					&sphere, &point, &mut grad, &mut prob_ws, &mut man_ws,
-				)
+				problem.cost_and_gradient(&sphere, &point, &mut grad, &mut prob_ws, &mut man_ws)
 			});
 		});
 	}
@@ -203,9 +242,7 @@ fn bench_cost_gradient_ridge(c: &mut Criterion) {
 			let mut prob_ws = problem.create_workspace(&euclidean, &point);
 			let mut man_ws = euclidean.create_workspace(&point);
 			b.iter(|| {
-				problem.cost_and_gradient(
-					&euclidean, &point, &mut grad, &mut prob_ws, &mut man_ws,
-				)
+				problem.cost_and_gradient(&euclidean, &point, &mut grad, &mut prob_ws, &mut man_ws)
 			});
 		});
 	}
@@ -216,28 +253,22 @@ fn bench_cost_gradient_procrustes(c: &mut Criterion) {
 	let mut group = c.benchmark_group("cost_grad_procrustes");
 	for &(n, p) in &[(20, 5), (50, 10), (100, 20)] {
 		let label = format!("{n}x{p}");
-		group.bench_with_input(
-			BenchmarkId::new("size", &label),
-			&(n, p),
-			|b, &(n, p)| {
-				use rand::RngExt;
-				let mut rng = rand::rng();
-				let a = Mat64::from_fn(n, n, |_, _| rng.random_range(-1.0..1.0));
-				let b_mat = Mat64::from_fn(n, p, |_, _| rng.random_range(-1.0..1.0));
-				let stiefel = Stiefel::<f64, B>::new(n, p);
-				let problem = OrthogonalProcrustes::<f64, B>::new(a, b_mat);
-				let mut point = stiefel.allocate_point();
-				stiefel.random_point(&mut point);
-				let mut grad = stiefel.allocate_tangent();
-				let mut prob_ws = problem.create_workspace(&stiefel, &point);
-				let mut man_ws = stiefel.create_workspace(&point);
-				b.iter(|| {
-					problem.cost_and_gradient(
-						&stiefel, &point, &mut grad, &mut prob_ws, &mut man_ws,
-					)
-				});
-			},
-		);
+		group.bench_with_input(BenchmarkId::new("size", &label), &(n, p), |b, &(n, p)| {
+			use rand::RngExt;
+			let mut rng = rand::rng();
+			let a = Mat64::from_fn(n, n, |_, _| rng.random_range(-1.0..1.0));
+			let b_mat = Mat64::from_fn(n, p, |_, _| rng.random_range(-1.0..1.0));
+			let stiefel = Stiefel::<f64, B>::new(n, p);
+			let problem = OrthogonalProcrustes::<f64, B>::new(a, b_mat);
+			let mut point = stiefel.allocate_point();
+			stiefel.random_point(&mut rand::rng(), &mut point);
+			let mut grad = stiefel.allocate_tangent();
+			let mut prob_ws = problem.create_workspace(&stiefel, &point);
+			let mut man_ws = stiefel.create_workspace(&point);
+			b.iter(|| {
+				problem.cost_and_gradient(&stiefel, &point, &mut grad, &mut prob_ws, &mut man_ws)
+			});
+		});
 	}
 	group.finish();
 }

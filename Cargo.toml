@@ -10,62 +10,40 @@ resolver = "2"
 [workspace.package]
 version = "0.1.0"
 authors = ["Denis Chaput <denis.chaput77@gmail.com>"]
-edition = "2021"
-rust-version = "1.94.0"
+edition = "2024"
+rust-version = "1.100"
 license = "MIT"
 repository = "https://github.com/DenisChpt/RiemannOpt"
-homepage = "https://github.com/DenisChpt/RiemannOpt"
 documentation = "https://docs.rs/riemannopt"
 readme = "README.md"
 keywords = ["optimization", "manifold", "riemannian", "geometry", "mathematics"]
 categories = ["mathematics", "science", "algorithms"]
 
 [workspace.dependencies]
-
-# Core mathematical library
-nalgebra = { version = "0.34", features = ["serde-serialize"] }
-
-# Error handling
-thiserror = "2.0"
+# Linear algebra backends
+faer = "0.24"
+nalgebra = "0.35"
 
 # Numerics
 num-traits = "0.2"
-approx = "0.5"
-
-# Random number generation
 rand = "0.10"
 rand_distr = "0.6"
 
-# Serialization
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-
-# Parallel computing
-rayon = "1.11"
-
-# SIMD support
-wide = "1.2"
-
-# GPU support
-cust = { version = "0.3" }
-cudarc = { version = "0.19" }
-
 # Python bindings
-pyo3 = "0.28"
-numpy = "0.28"
+pyo3 = "0.30"
+numpy = "0.30"
 
-# Testing
-proptest = "1.11"
+# Testing and benchmarking
+allocation-counter = "0.8"
+approx = "0.5"
 criterion = { version = "0.8", features = ["html_reports"] }
-pretty_assertions = "1.4"
-
 
 [profile.release]
-opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
 strip = true
+# `panic` stays at its default (`unwind`): PyO3 converts a Rust panic into a
+# Python `PanicException` only if the stack can unwind across the FFI boundary.
 
 [profile.release-with-debug]
 inherits = "release"
@@ -76,17 +54,9 @@ debug = true
 inherits = "release"
 lto = "thin"
 
-[profile.dev]
-opt-level = 0
-debug = true
-incremental = true
-
+# Numerical tests are dominated by dense linear algebra: build them optimised.
 [profile.test]
 opt-level = 2
-debug = true
-
-# Remove package section from workspace root - it's not needed
-# The workspace members handle their own packages
 
 # Workspace-level lints
 [workspace.lints.rust]
@@ -99,8 +69,21 @@ pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 cargo = { level = "warn", priority = -1 }
 
-# Allow some pedantic lints that are too strict
+# The documentation writes mathematics in Unicode: subscripts such as P_x
+# or U_p are notation, not identifiers to put in backticks.
+doc_markdown = "allow"
+# Names follow the formulas they implement (x, y, u, v; xtx next to xty).
+many_single_char_names = "allow"
+similar_names = "allow"
+# Dimensions and counts converted to floats are far below 2^53.
+cast_precision_loss = "allow"
+# mul_add is a library call on targets without FMA, and rounds differently.
+suboptimal_flops = "allow"
+# Types are named after their module on purpose (sphere::SphereWorkspace).
 module_name_repetitions = "allow"
+# #[must_use] is reserved for results whose loss is a bug (builders).
 must_use_candidate = "allow"
-missing_errors_doc = "allow"
-missing_panics_doc = "allow"
+# Workspaces are created alike whatever their type, () included.
+let_unit_value = "allow"
+# Duplicated versions come from dependencies.
+multiple_crate_versions = "allow"

@@ -45,23 +45,24 @@ pub trait RealScalar:
 	+ std::ops::MulAssign
 	+ std::ops::DivAssign
 {
+	/// Converts from `f64`, rounding to the nearest representable value.
 	fn from_f64_const(v: f64) -> Self;
-	fn to_f64_lossy(self) -> f64;
+	/// Converts from `usize`, exact below 2^53 for `f64` (2^24 for `f32`).
 	fn from_usize(v: usize) -> Self;
 }
 
 impl RealScalar for f32 {
 	#[inline]
+	#[expect(
+		clippy::cast_possible_truncation,
+		reason = "rounding to the nearest f32 is the conversion"
+	)]
 	fn from_f64_const(v: f64) -> Self {
-		v as f32
-	}
-	#[inline]
-	fn to_f64_lossy(self) -> f64 {
-		self as f64
+		v as Self
 	}
 	#[inline]
 	fn from_usize(v: usize) -> Self {
-		v as f32
+		v as Self
 	}
 }
 
@@ -71,12 +72,8 @@ impl RealScalar for f64 {
 		v
 	}
 	#[inline]
-	fn to_f64_lossy(self) -> f64 {
-		self
-	}
-	#[inline]
 	fn from_usize(v: usize) -> Self {
-		v as f64
+		v as Self
 	}
 }
 
@@ -162,15 +159,19 @@ pub trait VectorOps<T: RealScalar>: VectorView<T> + Send + Sync {
 	// ── Arithmetic (new allocation) ──────────────────────────────────
 
 	/// self + other.
+	#[must_use]
 	fn add(&self, other: &Self) -> Self;
 
 	/// self - other.
+	#[must_use]
 	fn sub(&self, other: &Self) -> Self;
 
 	/// -self.
+	#[must_use]
 	fn neg(&self) -> Self;
 
 	/// Element-wise multiplication (Hadamard product).
+	#[must_use]
 	fn component_mul(&self, other: &Self) -> Self;
 
 	// ── In-place mutations (cont.) ───────────────────────────────────
@@ -200,6 +201,7 @@ pub trait VectorOps<T: RealScalar>: VectorView<T> + Send + Sync {
 	// ── Functional ────────────────────────────────────────────────────
 
 	/// Apply a function element-wise, returning a new vector.
+	#[must_use]
 	fn map(&self, f: impl FnMut(T) -> T) -> Self;
 }
 
@@ -218,9 +220,12 @@ pub trait MatrixView<T: RealScalar>: Sized + Clone + Debug {
 	where
 		Self: 'a;
 
+	/// Number of rows.
 	fn nrows(&self) -> usize;
+	/// Number of columns.
 	fn ncols(&self) -> usize;
 
+	/// Entry (i, j).
 	fn get(&self, i: usize, j: usize) -> T;
 
 	/// Extract column `j` as a borrowed view (zero-allocation).
@@ -236,10 +241,22 @@ pub trait MatrixView<T: RealScalar>: Sized + Clone + Debug {
 	fn column_dot(&self, j: usize, other: &Self, k: usize) -> T;
 
 	/// Frobenius inner product: ⟨A, B⟩_F = tr(Aᵀ B) = Σᵢⱼ Aᵢⱼ Bᵢⱼ.
-	///
-	/// Default implementation iterates element-wise. Backends should override
-	/// with SIMD-optimized kernels (e.g. faer `zip!`).
 	fn frobenius_dot(&self, other: &Self) -> T;
+
+	/// Folds every entry, column by column (column-major order).
+	///
+	/// Zero-allocation reduction for element-wise costs (e.g. Huber losses)
+	/// that have no BLAS equivalent.
+	#[inline]
+	fn fold<A>(&self, init: A, mut f: impl FnMut(A, T) -> A) -> A {
+		let mut acc = init;
+		for j in 0..self.ncols() {
+			for x in self.column(j).iter() {
+				acc = f(acc, x);
+			}
+		}
+		acc
+	}
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -283,7 +300,7 @@ pub trait MatrixOps<T: RealScalar>: MatrixView<T> + Send + Sync {
 	// ── View accessors (zero-allocation) ─────────────────────────────
 
 	/// Create a read-only view from a column-major slice (zero allocation).
-	fn view_from_column_slice<'a>(nrows: usize, ncols: usize, data: &'a [T]) -> Self::View<'a>;
+	fn view_from_column_slice(nrows: usize, ncols: usize, data: &[T]) -> Self::View<'_>;
 
 	/// Borrow the entire matrix as a view.
 	fn as_view(&self) -> Self::View<'_>;
@@ -300,16 +317,20 @@ pub trait MatrixOps<T: RealScalar>: MatrixView<T> + Send + Sync {
 	fn column_to_owned(&self, j: usize) -> Self::Col;
 
 	/// Transpose into a new owned matrix (allocates).
+	#[must_use]
 	fn transpose_to_owned(&self) -> Self;
 
 	/// Extract columns [start..start+count) as an owned matrix (allocates).
+	#[must_use]
 	fn columns_to_owned(&self, start: usize, count: usize) -> Self;
 
 	/// Extract rows [start..start+count) as an owned matrix (allocates).
+	#[must_use]
 	fn rows_to_owned(&self, start: usize, count: usize) -> Self;
 
 	// ── Element access ────────────────────────────────────────────────
 
+	/// Mutable reference to entry (i, j).
 	fn get_mut(&mut self, i: usize, j: usize) -> &mut T;
 
 	/// Set column `j` from a vector.
@@ -318,42 +339,60 @@ pub trait MatrixOps<T: RealScalar>: MatrixView<T> + Send + Sync {
 	/// Set a block of rows [start..start+count) from another matrix.
 	fn set_rows(&mut self, start: usize, src: &Self);
 
-	/// View the full matrix data as a contiguous column-major slice.
-	fn as_slice(&self) -> &[T];
+	/// Slice over column `j`.
+	fn column_as_slice(&self, j: usize) -> &[T];
 
-	/// View the full matrix data as a mutable contiguous column-major slice.
-	fn as_mut_slice(&mut self) -> &mut [T];
-
-	/// Get a mutable slice of column `j` data (column-major layout guarantees contiguity).
+	/// Mutable slice over column `j`.
+	///
+	/// Columns are contiguous in every supported backend; the matrix as a
+	/// whole is not (faer pads the column stride for SIMD alignment), which
+	/// is why no whole-matrix slice accessor exists.
 	fn column_as_mut_slice(&mut self, j: usize) -> &mut [T];
+
+	/// Applies `f` to every entry in place: `self[i,j] = f(self[i,j])`.
+	#[inline]
+	fn map_mut(&mut self, mut f: impl FnMut(T) -> T) {
+		for j in 0..self.ncols() {
+			for v in self.column_as_mut_slice(j) {
+				*v = f(*v);
+			}
+		}
+	}
 
 	// ── In-place mutations ────────────────────────────────────────────
 
+	/// self ← other, for matrices of the same shape.
 	fn copy_from(&mut self, other: &Self);
+	/// Sets every entry to `value`.
 	fn fill(&mut self, value: T);
+	/// self ← α self.
 	fn scale_mut(&mut self, alpha: T);
 
-	/// Column-scaling: self[i,j] = source[i,j] * diag[j].
+	/// Column-scaling: self\[i,j\] = source\[i,j\] * diag\[j\].
 	///
 	/// Computes `self = source * diag(diag)` without allocating a diagonal matrix.
-	/// Each column j of the result is column j of source scaled by diag[j].
+	/// Each column j of the result is column j of source scaled by diag\[j\].
 	fn scale_columns(&mut self, source: &Self, diag: &Self::Col);
 
 	// ── Arithmetic (new allocation) ───────────────────────────────────
 
 	/// Matrix-matrix product self * other.
+	#[must_use]
 	fn mat_mul(&self, other: &Self) -> Self;
 
 	/// Matrix-vector product self * v.
 	fn mat_vec(&self, v: &Self::Col) -> Self::Col;
 
 	/// self + other.
+	#[must_use]
 	fn add(&self, other: &Self) -> Self;
 
 	/// self - other.
+	#[must_use]
 	fn sub(&self, other: &Self) -> Self;
 
 	/// alpha * self.
+	#[must_use]
 	fn scale_by(&self, alpha: T) -> Self;
 
 	// ── In-place element-wise ─────────────────────────────────────────
@@ -403,13 +442,13 @@ pub trait MatrixOps<T: RealScalar>: MatrixView<T> + Send + Sync {
 	/// Zero-allocation transpose-matvec via `gemm_at` on column views.
 	fn mat_t_vec_axpy(&self, alpha: T, x: &Self::Col, beta: T, y: &mut Self::Col);
 
-	/// Accumulates the transpose of `src` into `self`: self[j,i] += alpha * src[i,j].
+	/// Accumulates the transpose of `src` into `self`: self\[j,i\] += alpha * src\[i,j\].
 	///
 	/// Zero-allocation. Default loops element-wise; backends override with
 	/// SIMD (e.g. faer `zip!` on transposed view).
 	fn add_transpose_of(&mut self, alpha: T, src: &Self);
 
-	/// Writes the transpose of `self` into `dst`: dst[j,i] = self[i,j].
+	/// Writes the transpose of `self` into `dst`: dst\[j,i\] = self\[i,j\].
 	///
 	/// Zero-allocation (dst must be pre-allocated with shape (ncols, nrows)).
 	/// Default loops element-wise; backends override with optimized kernels.
@@ -425,31 +464,48 @@ pub trait MatrixOps<T: RealScalar>: MatrixView<T> + Send + Sync {
 //  Decompositions (separate trait — only required by manifolds that use them)
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// Matrix decomposition operations.
+/// Matrix decompositions.
+///
+/// The decompositions used on the hot path write into caller-provided
+/// outputs and draw their temporaries from a scratch buffer created once
+/// for the dimensions at hand (`create_*_scratch`), so that with faer they
+/// do not allocate. nalgebra's decompositions return new matrices: with
+/// that backend they allocate whatever the buffers.
 pub trait DecompositionOps<T: RealScalar>: MatrixOps<T> {
-	/// Aligned scratch bytes for decomposition temporaries.
-	/// faer: `MemBuffer`.  nalgebra: `()`.
-	///
-	/// One instance per workspace, reusable across all decompositions.
+	/// Scratch memory of the decompositions: faer's `MemBuffer`, `()` for
+	/// nalgebra.
 	type ScratchBuffer: Send + Sync;
+
+	// ── Scratch ──────────────────────────────────────────────────────
+
+	/// Scratch for [`qr`](Self::qr) of an m×n matrix.
+	fn create_qr_scratch(nrows: usize, ncols: usize) -> Self::ScratchBuffer;
+
+	/// Scratch for [`svd`](Self::svd) of an m×n matrix.
+	fn create_svd_scratch(nrows: usize, ncols: usize) -> Self::ScratchBuffer;
+
+	/// Scratch for [`symmetric_eigen`](Self::symmetric_eigen) of an n×n
+	/// matrix.
+	fn create_eigen_scratch(n: usize) -> Self::ScratchBuffer;
+
+	/// Scratch for [`cholesky`](Self::cholesky) of an n×n matrix and for
+	/// [`cholesky_solve`](Self::cholesky_solve) with `rhs_ncols` right-hand
+	/// sides.
+	fn create_cholesky_scratch(n: usize, rhs_ncols: usize) -> Self::ScratchBuffer;
 
 	// ── QR ───────────────────────────────────────────────────────────
 
-	/// Returns (block_size, k) — required shape of the `h_factor` buffer
-	/// for QR decomposition of an m×n matrix.
+	/// Returns (block_size, k), the shape of the `h_factor` buffer of the
+	/// QR decomposition of an m×n matrix.
 	fn qr_h_factor_shape(nrows: usize, ncols: usize) -> (usize, usize);
 
-	/// Creates a scratch buffer sized for QR of an m×n matrix.
-	/// Call once at workspace creation.
-	fn create_qr_scratch(nrows: usize, ncols: usize) -> Self::ScratchBuffer;
-
-	/// Thin QR: self = Q R.  **Zero heap allocation.**
+	/// Thin QR: self = Q R, with k = min(m, n).
 	///
-	/// `self` is destroyed (overwritten with Householder representation).
-	/// - `q`:        m × k  output  (k = min(m,n))
-	/// - `r`:        k × n  output  (upper triangular)
-	/// - `h_factor`: block_size × k  (from `qr_h_factor_shape`)
-	/// - `scratch`:  pre-allocated byte buffer (from `create_qr_scratch`)
+	/// `self` is overwritten by the Householder representation.
+	/// - `q`: m × k output, orthonormal columns;
+	/// - `r`: k × n output, upper triangular;
+	/// - `h_factor`: block_size × k (see [`qr_h_factor_shape`](Self::qr_h_factor_shape));
+	/// - `scratch`: from [`create_qr_scratch`](Self::create_qr_scratch).
 	fn qr(
 		&mut self,
 		q: &mut Self,
@@ -460,26 +516,62 @@ pub trait DecompositionOps<T: RealScalar>: MatrixOps<T> {
 
 	// ── SVD ──────────────────────────────────────────────────────────
 
-	/// Thin SVD: self = U Σ Vᵀ.
-	fn svd(&self, u: &mut Self, s: &mut Self::Col, vt: &mut Self);
+	/// Thin SVD: self = U diag(s) Vᵀ, with k = min(m, n): `u` is m×k, `s`
+	/// holds the singular values in nonincreasing order and `vt` is k×n.
+	///
+	/// # Panics
+	///
+	/// Panics if the iteration fails to converge, which happens only for
+	/// non-finite entries.
+	fn svd(
+		&self,
+		u: &mut Self,
+		s: &mut Self::Col,
+		vt: &mut Self,
+		scratch: &mut Self::ScratchBuffer,
+	);
 
 	// ── Symmetric Eigen ──────────────────────────────────────────────
 
 	/// Symmetric eigendecomposition: self = V diag(λ) Vᵀ.
-	fn symmetric_eigen(&self, eigenvalues: &mut Self::Col, eigenvectors: &mut Self);
+	///
+	/// Only the lower triangle of `self` is read. Eigenvalues are returned in
+	/// ascending order, eigenvectors as the matching orthonormal columns of V.
+	///
+	/// # Panics
+	///
+	/// Panics if the iteration fails to converge, which happens only for
+	/// non-finite entries.
+	fn symmetric_eigen(
+		&self,
+		eigenvalues: &mut Self::Col,
+		eigenvectors: &mut Self,
+		scratch: &mut Self::ScratchBuffer,
+	);
 
 	// ── Cholesky ─────────────────────────────────────────────────────
 
-	/// Cholesky: self = L Lᵀ.  Returns `false` if not positive definite.
-	fn cholesky(&self, l: &mut Self) -> bool;
+	/// Cholesky factor: self = L Lᵀ with L lower triangular, reading the
+	/// lower triangle of `self`. Returns `false` if `self` is not positive
+	/// definite, leaving `l` unspecified.
+	fn cholesky(&self, l: &mut Self, scratch: &mut Self::ScratchBuffer) -> bool;
 
-	// ── Inverse / Solve ──────────────────────────────────────────────
+	/// Solves self · X = rhs for a symmetric positive definite `self` (lower
+	/// triangle read), by Cholesky. Returns `false` if `self` is not
+	/// positive definite, leaving `result` unspecified.
+	fn cholesky_solve(
+		&self,
+		rhs: &Self,
+		result: &mut Self,
+		scratch: &mut Self::ScratchBuffer,
+	) -> bool;
 
-	/// Matrix inverse into pre-allocated `result`.
+	// ── Inverse ──────────────────────────────────────────────────────
+
+	/// General inverse by LU with partial pivoting. Returns `false`,
+	/// leaving `result` unspecified, if `self` is singular. Cold path:
+	/// allocates.
 	fn inverse(&self, result: &mut Self) -> bool;
-
-	/// Solve A x = rhs via Cholesky into pre-allocated `result`.
-	fn cholesky_solve(&self, rhs: &Self, result: &mut Self) -> bool;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -492,7 +584,9 @@ pub trait DecompositionOps<T: RealScalar>: MatrixOps<T> {
 /// that require additional trait bounds on `T` (e.g. nalgebra requires
 /// `NalgebraScalar + RealField`).
 pub trait LinAlgBackend<T: RealScalar>: Debug + Clone + Send + Sync + 'static {
+	/// Dense column vector.
 	type Vector: VectorOps<T>;
+	/// Dense column-major matrix, whose columns are [`Self::Vector`]s.
 	type Matrix: MatrixOps<T, Col = Self::Vector> + DecompositionOps<T>;
 }
 
@@ -505,3 +599,56 @@ pub type VecOf<B, T> = <B as LinAlgBackend<T>>::Vector;
 
 /// Shorthand for the matrix type of a backend.
 pub type MatOf<B, T> = <B as LinAlgBackend<T>>::Matrix;
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  Element-wise operations on tangent representations
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// Entry-wise operations on the ambient representation of tangent vectors.
+///
+/// Used by the Jacobi preconditioner. Implemented for the vector and matrix
+/// types of every backend, and for pairs (product manifolds).
+pub trait ElementWise<T: RealScalar> {
+	/// Total number of scalar entries.
+	fn ew_len(&self) -> usize;
+
+	/// Overwrites every entry from `data`, read in column-major order
+	/// (first component first for pairs).
+	///
+	/// # Panics
+	///
+	/// Panics if `data.len() != self.ew_len()`.
+	fn ew_copy_from_slice(&mut self, data: &[T]);
+
+	/// Entry-wise division in place: `self[i] /= other[i]`.
+	fn ew_div_assign(&mut self, other: &Self);
+
+	/// Raises every entry to at least `min`.
+	fn ew_clamp_min(&mut self, min: T);
+}
+
+impl<T: RealScalar, A: ElementWise<T>, B: ElementWise<T>> ElementWise<T> for (A, B) {
+	#[inline]
+	fn ew_len(&self) -> usize {
+		self.0.ew_len() + self.1.ew_len()
+	}
+
+	fn ew_copy_from_slice(&mut self, data: &[T]) {
+		assert_eq!(data.len(), self.ew_len(), "ElementWise: length mismatch");
+		let (head, tail) = data.split_at(self.0.ew_len());
+		self.0.ew_copy_from_slice(head);
+		self.1.ew_copy_from_slice(tail);
+	}
+
+	#[inline]
+	fn ew_div_assign(&mut self, other: &Self) {
+		self.0.ew_div_assign(&other.0);
+		self.1.ew_div_assign(&other.1);
+	}
+
+	#[inline]
+	fn ew_clamp_min(&mut self, min: T) {
+		self.0.ew_clamp_min(min);
+		self.1.ew_clamp_min(min);
+	}
+}

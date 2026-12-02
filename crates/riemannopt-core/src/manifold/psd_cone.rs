@@ -1,19 +1,86 @@
 //! # Positive Semi-Definite Cone S⁺(n)
 //!
 //! The cone S⁺(n) of n×n symmetric positive semi-definite (PSD) matrices.
-//! Points are stored as packed vectors of size n(n+1)/2. Off-diagonal elements
-//! are scaled by √2 to preserve the Frobenius inner product.
+//!
+//! Points and tangent vectors are stored in the `svec` packing: the upper
+//! triangle, row by row, in a vector of size n(n+1)/2, with off-diagonal
+//! entries scaled by √2. The scaling makes `svec` an isometry,
+//! ⟨svec(A), svec(B)⟩ = ⟨A, B⟩_F, so Euclidean gradients written in `svec`
+//! coordinates are the `svec` of the matrix gradients.
+//!
+//! The cone carries the flat Frobenius metric. Its interior (the positive
+//! definite matrices) is an open subset of Sym(n), so every symmetric
+//! matrix is tangent there and the Riemannian gradient and Hessian are the
+//! Euclidean ones. The retraction is the metric projection of X + V onto the
+//! closed cone (eigenvalues clipped at 0, or at ε in strict mode), which
+//! keeps iterates feasible when a step reaches the boundary.
+//!
+//! The boundary is not part of the manifold. Once an iterate lies on it,
+//! the projection is active along outward directions: t ↦ f(R_X(tV)) no
+//! longer has slope ⟨grad f, V⟩ at 0, the line searches of L-BFGS and CG
+//! stop with `LineSearchFailed`, and trust regions, which only compare
+//! actual and predicted decreases, go on without a convergence guarantee.
+//! The geometry suits problems whose solutions are positive definite; for
+//! rank-deficient solutions, optimise over a factor X = YYᵀ instead
+//! (Burer & Monteiro, 2003), on a Euclidean or oblique manifold.
 
 use num_traits::Float;
-use rand_distr::{Distribution, StandardNormal};
 use std::fmt::{self, Debug};
 use std::marker::PhantomData;
 
 use crate::{
 	linalg::{DecompositionOps, LinAlgBackend, MatrixOps, MatrixView, VectorOps, VectorView},
-	manifold::Manifold,
+	manifold::{Manifold, Stiefel, utils},
 	types::Scalar,
 };
+
+// ════════════════════════════════════════════════════════════════════════════
+//  svec packing
+// ════════════════════════════════════════════════════════════════════════════
+
+/// Position of the diagonal entry (i, i) of an n×n matrix in its `svec`.
+#[inline]
+pub const fn svec_diagonal_index(n: usize, i: usize) -> usize {
+	// Rows 0..i contribute n, n−1, …, n−i+1 entries.
+	i * n - i * (i.saturating_sub(1)) / 2
+}
+
+/// Packs the upper triangle of the symmetric matrix `mat` into `out`, row by
+/// row, scaling off-diagonal entries by √2.
+pub fn svec<T: Scalar, B: LinAlgBackend<T>>(mat: &B::Matrix, out: &mut B::Vector) {
+	let n = mat.nrows();
+	debug_assert_eq!(mat.ncols(), n);
+	debug_assert_eq!(VectorView::len(out), n * (n + 1) / 2);
+	let sqrt2 = <T as Scalar>::SQRT_2;
+	let mut idx = 0;
+	for i in 0..n {
+		*out.get_mut(idx) = mat.get(i, i);
+		idx += 1;
+		for j in i + 1..n {
+			*out.get_mut(idx) = mat.get(i, j) * sqrt2;
+			idx += 1;
+		}
+	}
+}
+
+/// Inverse of [`svec`]: unpacks `packed` into the symmetric matrix `out`.
+pub fn smat<T: Scalar, B: LinAlgBackend<T>>(packed: &B::Vector, out: &mut B::Matrix) {
+	let n = out.nrows();
+	debug_assert_eq!(out.ncols(), n);
+	debug_assert_eq!(VectorView::len(packed), n * (n + 1) / 2);
+	let inv_sqrt2 = <T as Scalar>::SQRT_2.recip();
+	let mut idx = 0;
+	for i in 0..n {
+		*out.get_mut(i, i) = packed.get(idx);
+		idx += 1;
+		for j in i + 1..n {
+			let value = packed.get(idx) * inv_sqrt2;
+			*out.get_mut(i, j) = value;
+			*out.get_mut(j, i) = value;
+			idx += 1;
+		}
+	}
+}
 
 // ════════════════════════════════════════════════════════════════════════════
 //  Workspace
@@ -29,17 +96,8 @@ pub struct PSDConeWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	pub eigenvectors: B::Matrix,
 	/// n-vector — eigenvalues from symmetric_eigen
 	pub eigenvalues: B::Vector,
-}
-
-impl<T: Scalar, B: LinAlgBackend<T>> Default for PSDConeWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			mat_a: B::Matrix::zeros(0, 0),
-			mat_b: B::Matrix::zeros(0, 0),
-			eigenvectors: B::Matrix::zeros(0, 0),
-			eigenvalues: B::Vector::zeros(0),
-		}
-	}
+	/// Scratch of the eigendecomposition.
+	pub scratch: <B::Matrix as DecompositionOps<T>>::ScratchBuffer,
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -63,6 +121,12 @@ impl<T: Scalar, B: LinAlgBackend<T>> Debug for PSDCone<T, B> {
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> PSDCone<T, B> {
+	/// The cone of n×n positive semidefinite matrices, with a membership
+	/// tolerance of 10⁻¹⁰ on the eigenvalues.
+	///
+	/// # Panics
+	///
+	/// Panics if `n` is 0.
 	pub fn new(n: usize) -> Self {
 		assert!(n > 0, "PSD cone requires n ≥ 1");
 		Self {
@@ -74,6 +138,14 @@ impl<T: Scalar, B: LinAlgBackend<T>> PSDCone<T, B> {
 		}
 	}
 
+	/// The cone of n×n positive semidefinite matrices. Points are accepted
+	/// with eigenvalues down to −`tolerance`; in `strict` mode they must
+	/// exceed `tolerance`, and projections clip eigenvalues at ε instead of 0
+	/// (positive definite matrices).
+	///
+	/// # Panics
+	///
+	/// Panics if `n` is 0 or `tolerance` is outside (0, 1).
 	pub fn with_parameters(n: usize, tolerance: T, strict: bool) -> Self {
 		assert!(n > 0, "PSD cone requires n ≥ 1");
 		assert!(
@@ -89,56 +161,10 @@ impl<T: Scalar, B: LinAlgBackend<T>> PSDCone<T, B> {
 		}
 	}
 
+	/// The size n of the matrices.
 	#[inline]
-	pub fn matrix_size(&self) -> usize {
+	pub const fn matrix_size(&self) -> usize {
 		self.n
-	}
-
-	#[inline]
-	fn vec_to_mat(&self, vec: &B::Vector, mat: &mut B::Matrix) {
-		let inv_sqrt2 = T::one() / <T as Scalar>::from_f64(std::f64::consts::SQRT_2);
-		let mut idx = 0;
-		for i in 0..self.n {
-			for j in i..self.n {
-				let val = vec.get(idx);
-				if i == j {
-					*mat.get_mut(i, i) = val;
-				} else {
-					let scaled = val * inv_sqrt2;
-					*mat.get_mut(i, j) = scaled;
-					*mat.get_mut(j, i) = scaled;
-				}
-				idx += 1;
-			}
-		}
-	}
-
-	#[inline]
-	fn mat_to_vec(&self, mat: &B::Matrix, vec: &mut B::Vector) {
-		let sqrt2 = <T as Scalar>::from_f64(std::f64::consts::SQRT_2);
-		let mut idx = 0;
-		for i in 0..self.n {
-			for j in i..self.n {
-				if i == j {
-					*vec.get_mut(idx) = mat.get(i, i);
-				} else {
-					*vec.get_mut(idx) = mat.get(i, j) * sqrt2;
-				}
-				idx += 1;
-			}
-		}
-	}
-
-	#[inline]
-	fn symmetrize(mat: &mut B::Matrix, n: usize) {
-		let half = <T as Scalar>::from_f64(0.5);
-		for i in 0..n {
-			for j in i + 1..n {
-				let avg = half * (mat.get(i, j) + mat.get(j, i));
-				*mat.get_mut(i, j) = avg;
-				*mat.get_mut(j, i) = avg;
-			}
-		}
 	}
 
 	/// Clamp eigenvalues and reconstruct Q max(0,Λ) Qᵀ into `mat_out`.
@@ -167,7 +193,7 @@ impl<T: Scalar, B: LinAlgBackend<T>> PSDCone<T, B> {
 			eigenvectors.as_view(),
 			T::zero(),
 		);
-		Self::symmetrize(mat_out, self.n);
+		utils::symmetrize_in_place(mat_out, self.n);
 	}
 }
 
@@ -191,11 +217,12 @@ where
 			mat_b: B::Matrix::zeros(self.n, self.n),
 			eigenvectors: B::Matrix::zeros(self.n, self.n),
 			eigenvalues: B::Vector::zeros(self.n),
+			scratch: B::Matrix::create_eigen_scratch(self.n),
 		}
 	}
 
 	#[inline]
-	fn name(&self) -> &str {
+	fn name(&self) -> &'static str {
 		"PSDCone"
 	}
 
@@ -210,11 +237,15 @@ where
 			return false;
 		}
 		let mut mat = B::Matrix::zeros(self.n, self.n);
-		self.vec_to_mat(point, &mut mat);
+		smat::<T, B>(point, &mut mat);
 
 		let mut eigenvalues = B::Vector::zeros(self.n);
 		let mut eigenvectors = B::Matrix::zeros(self.n, self.n);
-		mat.symmetric_eigen(&mut eigenvalues, &mut eigenvectors);
+		mat.symmetric_eigen(
+			&mut eigenvalues,
+			&mut eigenvectors,
+			&mut B::Matrix::create_eigen_scratch(self.n),
+		);
 
 		let threshold = if self.strict {
 			self.tolerance
@@ -239,14 +270,18 @@ where
 		}
 
 		let mut mat_x = B::Matrix::zeros(self.n, self.n);
-		self.vec_to_mat(point, &mut mat_x);
+		smat::<T, B>(point, &mut mat_x);
 
 		let mut eigenvalues = B::Vector::zeros(self.n);
 		let mut eigenvectors = B::Matrix::zeros(self.n, self.n);
-		mat_x.symmetric_eigen(&mut eigenvalues, &mut eigenvectors);
+		mat_x.symmetric_eigen(
+			&mut eigenvalues,
+			&mut eigenvectors,
+			&mut B::Matrix::create_eigen_scratch(self.n),
+		);
 
 		let mut mat_v = B::Matrix::zeros(self.n, self.n);
-		self.vec_to_mat(vector, &mut mat_v);
+		smat::<T, B>(vector, &mut mat_v);
 
 		for i in 0..self.n {
 			if eigenvalues.get(i).abs() < self.tolerance {
@@ -270,15 +305,19 @@ where
 	/// Cold path — allocates temporary eigen buffers.
 	fn project_point(&self, point: &Self::Point, result: &mut Self::Point) {
 		let mut mat = B::Matrix::zeros(self.n, self.n);
-		self.vec_to_mat(point, &mut mat);
+		smat::<T, B>(point, &mut mat);
 
 		let mut eigenvalues = B::Vector::zeros(self.n);
 		let mut eigenvectors = B::Matrix::zeros(self.n, self.n);
-		mat.symmetric_eigen(&mut eigenvalues, &mut eigenvectors);
+		mat.symmetric_eigen(
+			&mut eigenvalues,
+			&mut eigenvectors,
+			&mut B::Matrix::create_eigen_scratch(self.n),
+		);
 
 		let mut temp = B::Matrix::zeros(self.n, self.n);
 		self.clamp_and_reconstruct(&mut eigenvalues, &eigenvectors, &mut temp, &mut mat);
-		self.mat_to_vec(&mat, result);
+		svec::<T, B>(&mat, result);
 	}
 
 	#[inline]
@@ -292,6 +331,21 @@ where
 		// Interior: tangent space is all symmetric matrices → identity projection.
 		// Boundary projection is an SDP — out of scope here.
 		result.copy_from(vector);
+	}
+
+	/// The metric is flat (an open subset of 𝕊ⁿ in svec coordinates):
+	/// Hess f = ∇²f.
+	#[inline]
+	fn euclidean_to_riemannian_hessian(
+		&self,
+		_point: &Self::Point,
+		_euclidean_grad: &Self::TangentVector,
+		euclidean_hvp: &Self::TangentVector,
+		_tangent_vector: &Self::TangentVector,
+		result: &mut Self::TangentVector,
+		_ws: &mut Self::Workspace,
+	) {
+		result.copy_from(euclidean_hvp);
 	}
 
 	#[inline]
@@ -331,11 +385,11 @@ where
 		result.add_assign(tangent);
 
 		// 2. Unpack into symmetric matrix
-		self.vec_to_mat(result, &mut ws.mat_a);
+		smat::<T, B>(result, &mut ws.mat_a);
 
 		// 3. Eigendecomposition (mat_a is &self, not destroyed)
 		ws.mat_a
-			.symmetric_eigen(&mut ws.eigenvalues, &mut ws.eigenvectors);
+			.symmetric_eigen(&mut ws.eigenvalues, &mut ws.eigenvectors, &mut ws.scratch);
 
 		// 4. Clamp & reconstruct: mat_b = Q·diag(λ), mat_a = mat_b·Qᵀ
 		self.clamp_and_reconstruct(
@@ -346,9 +400,12 @@ where
 		);
 
 		// 5. Repack to vector
-		self.mat_to_vec(&ws.mat_a, result);
+		svec::<T, B>(&ws.mat_a, result);
 	}
 
+	/// Y − X: the exact inverse of [`retract`](Self::retract) wherever
+	/// X + V stays positive semi-definite, i.e. where the metric projection
+	/// is the identity.
 	#[inline]
 	fn inverse_retract(
 		&self,
@@ -373,7 +430,7 @@ where
 	}
 
 	#[inline]
-	fn parallel_transport(
+	fn vector_transport(
 		&self,
 		_from: &Self::Point,
 		to: &Self::Point,
@@ -384,62 +441,40 @@ where
 		self.project_tangent(to, vector, result, ws);
 	}
 
-	fn random_point(&self, result: &mut Self::Point) {
-		let mut rng = rand::rng();
-		let normal = StandardNormal;
-
-		let mut a = B::Matrix::zeros(self.n, self.n);
-		for i in 0..self.n {
-			for j in 0..self.n {
-				*a.get_mut(i, j) = <T as Scalar>::from_f64(normal.sample(&mut rng));
-			}
-		}
-
-		let mut psd = B::Matrix::zeros(self.n, self.n);
-		psd.gemm_at(T::one(), a.as_view(), a.as_view(), T::zero());
-
-		if self.strict {
-			for i in 0..self.n {
-				*psd.get_mut(i, i) = psd.get(i, i) + <T as Scalar>::from_f64(1e-3);
-			}
-		}
-
-		self.mat_to_vec(&psd, result);
+	/// Interior point Q diag(eᵍ) Qᵀ with Q Haar-distributed and g ~ N(0, ¼)
+	/// entry-wise (log-normal eigenvalues around 1), packed with `svec`.
+	fn random_point<R: rand::Rng + ?Sized>(&self, rng: &mut R, result: &mut Self::Point) {
+		let mut q = B::Matrix::zeros(self.n, self.n);
+		Stiefel::<T, B>::new(self.n, self.n).random_point(rng, &mut q);
+		let mut eigenvalues = B::Vector::zeros(self.n);
+		utils::fill_normal_vector(&mut eigenvalues, rng);
+		eigenvalues.map_mut(|g| (<T as Scalar>::from_f64(0.5) * g).exp());
+		let mut scaled = B::Matrix::zeros(self.n, self.n);
+		scaled.scale_columns(&q, &eigenvalues);
+		let mut mat = B::Matrix::zeros(self.n, self.n);
+		mat.gemm_bt(T::one(), scaled.as_view(), q.as_view(), T::zero());
+		utils::symmetrize_in_place(&mut mat, self.n);
+		svec::<T, B>(&mat, result);
 	}
 
-	fn random_tangent(&self, point: &Self::Point, result: &mut Self::TangentVector) {
-		let mut rng = rand::rng();
-		let normal = StandardNormal;
-
-		for i in 0..self.dim {
-			*result.get_mut(i) = <T as Scalar>::from_f64(normal.sample(&mut rng));
-		}
-
-		let mut ws = self.create_workspace(point);
-		let temp = result.clone();
-		self.project_tangent(point, &temp, result, &mut ws);
-
-		let norm = result.norm();
-		if norm > T::EPSILON {
-			result.scale_mut(T::one() / norm);
-		}
+	/// Gaussian symmetric direction, normalised (every symmetric matrix is
+	/// tangent in the interior).
+	fn random_tangent<R: rand::Rng + ?Sized>(
+		&self,
+		_point: &Self::Point,
+		rng: &mut R,
+		result: &mut Self::TangentVector,
+	) {
+		utils::fill_normal_vector(result, rng);
+		result.scale_mut(result.norm().recip());
 	}
 
-	#[inline]
+	/// Frobenius distance ‖X − Y‖_F = ‖svec(X) − svec(Y)‖₂, the geodesic
+	/// distance of the flat metric (the cone is convex).
 	fn distance(&self, x: &Self::Point, y: &Self::Point) -> T {
 		let mut diff = y.clone();
 		diff.sub_assign(x);
 		diff.norm()
-	}
-
-	#[inline]
-	fn has_exact_exp_log(&self) -> bool {
-		false
-	}
-
-	#[inline]
-	fn is_flat(&self) -> bool {
-		true
 	}
 
 	#[inline]
@@ -455,6 +490,16 @@ where
 	#[inline]
 	fn axpy_tangent(&self, alpha: T, x: &Self::TangentVector, y: &mut Self::TangentVector) {
 		y.axpy(alpha, x, T::one());
+	}
+
+	#[inline]
+	fn copy_point(&self, dst: &mut Self::Point, src: &Self::Point) {
+		dst.copy_from(src);
+	}
+
+	#[inline]
+	fn copy_tangent(&self, dst: &mut Self::TangentVector, src: &Self::TangentVector) {
+		dst.copy_from(src);
 	}
 
 	#[inline]

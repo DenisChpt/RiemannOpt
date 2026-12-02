@@ -1,325 +1,168 @@
-//! # Utility Functions for Matrix/Vector Operations
-//!
-//! This module provides essential utilities for manipulation of matrices
-//! and vectors. These functions are crucial for the performance of manifold
-//! operations, especially when dealing with matrix manifolds where points
-//! and tangent vectors may need to be viewed in different formats.
-//!
-//! ## Key Features
-//!
-//! 1. **Format Conversion**: Convert between vector and matrix representations
-//! 2. **In-Place Operations**: Perform matrix multiplications directly into existing
-//!    storage
-//! 3. **Memory Safety**: All operations maintain Rust's memory safety guarantees
-//!
-//! ## Design Principles
-//!
-//! - **Performance First**: Every function is designed to minimize allocations
-//! - **Type Safety**: Strong typing prevents dimension mismatches at compile time
-//! - **Backend Agnostic**: Uses `linalg` abstraction for portability
-//!
-//! ## Common Use Cases
-//!
-//! ### Matrix Manifolds
-//! Many manifolds (Stiefel, Grassmann, SPD) internally represent points as matrices
-//! but may need to expose them as vectors for generic optimization algorithms:
-//!
-//! ```rust,no_run
-//! use riemannopt_manifolds::utils::vector_to_matrix;
-//! use crate::linalg::{self, VectorOps};
-//!
-//! // Optimization algorithm provides a vector
-//! let point_vec = linalg::Vec::<f64>::from_slice(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
-//!
-//! // Convert to a 3×2 matrix for manifold operations
-//! let point_mat = vector_to_matrix::<f64>(&point_vec, 3, 2);
-//! // Now we can perform matrix operations
-//! ```
-//!
-//! ### Efficient Updates
-//! In-place operations are essential for performance in iterative algorithms:
-//!
-//! ```rust,no_run
-//! use riemannopt_manifolds::utils::gemm_inplace;
-//! use crate::linalg::{self, MatrixOps};
-//!
-//! let a = linalg::Mat::<f64>::from_column_slice(2, 2, &[1.0, 2.0, 3.0, 4.0]);
-//! let b = linalg::Mat::<f64>::from_column_slice(2, 2, &[5.0, 6.0, 7.0, 8.0]);
-//! let mut c = linalg::Mat::<f64>::zeros(2, 2);
-//!
-//! // Compute C = 1.0 * A * B + 0.0 * C without allocating temporary matrices
-//! gemm_inplace(1.0, &a, &b, 0.0, &mut c);
-//! ```
+//! Helpers shared by the manifold implementations.
+
+use rand::Rng;
+use rand_distr::{Distribution, StandardNormal};
 
 use crate::{
-	linalg::{self, DefaultBackend, LinAlgBackend, MatrixOps, MatrixView, VectorOps, VectorView},
+	linalg::{MatrixOps, VectorOps},
 	types::Scalar,
 };
 
-/// Creates an owned matrix from a vector's data.
-///
-/// This function interprets a vector as a matrix in column-major order
-/// and returns an owned matrix copy, which is essential for manifolds
-/// that internally use matrix representations.
-///
-/// # Arguments
-///
-/// * `vector` - The source vector to interpret as a matrix
-/// * `nrows` - Number of rows in the resulting matrix
-/// * `ncols` - Number of columns in the resulting matrix
-///
-/// # Returns
-///
-/// An owned matrix containing the vector's data in column-major layout.
-///
-/// # Panics
-///
-/// Panics in debug mode if `vector.len() != nrows * ncols`.
-///
-/// # Memory Layout
-///
-/// The vector is interpreted in column-major order (Fortran order).
-/// For a 2×2 matrix, the vector [a, b, c, d] represents the matrix:
-/// ```text
-/// [ a  c ]
-/// [ b  d ]
-/// ```
-///
-/// # Example
-///
-/// ```rust
-/// use riemannopt_manifolds::utils::vector_to_matrix;
-/// use crate::linalg::{self, VectorOps, MatrixOps, MatrixView};
-///
-/// let vec = linalg::Vec::<f64>::from_slice(&[1.0, 2.0, 3.0, 4.0]);
-/// let mat = vector_to_matrix::<f64>(&vec, 2, 2);
-///
-/// assert_eq!(MatrixView::get(&mat, 0, 0), 1.0);
-/// assert_eq!(MatrixView::get(&mat, 1, 0), 2.0);
-/// assert_eq!(MatrixView::get(&mat, 0, 1), 3.0);
-/// assert_eq!(MatrixView::get(&mat, 1, 1), 4.0);
-/// ```
+/// Draws one sample of the standard normal distribution N(0, 1).
 #[inline]
-pub fn vector_to_matrix<T: Scalar>(
-	vector: &linalg::Vec<T>,
-	nrows: usize,
-	ncols: usize,
-) -> linalg::Mat<T>
-where
-	DefaultBackend: LinAlgBackend<T>,
-{
-	debug_assert_eq!(
-		vector.len(),
-		nrows * ncols,
-		"Vector length must equal nrows * ncols"
-	);
-
-	// Create a matrix from the vector's slice data in column-major order
-	linalg::Mat::<T>::from_column_slice(nrows, ncols, vector.as_slice())
+pub fn standard_normal<T: Scalar, R: Rng + ?Sized>(rng: &mut R) -> T {
+	let x: f64 = StandardNormal.sample(rng);
+	<T as Scalar>::from_f64(x)
 }
 
-/// Creates an owned vector from a matrix's data.
-///
-/// This function flattens a matrix into a vector in column-major order,
-/// useful when optimization algorithms expect vector representations.
-///
-/// # Arguments
-///
-/// * `matrix` - The source matrix to flatten as a vector
-///
-/// # Returns
-///
-/// An owned vector containing the matrix's data in column-major order.
-///
-/// # Memory Layout
-///
-/// The matrix is flattened in column-major order. For a 2×2 matrix:
-/// ```text
-/// [ a  c ]  →  [a, b, c, d]
-/// [ b  d ]
-/// ```
-///
-/// # Example
-///
-/// ```rust
-/// use riemannopt_manifolds::utils::matrix_to_vector;
-/// use crate::linalg::{self, VectorOps, VectorView, MatrixOps};
-///
-/// let mat = linalg::Mat::<f64>::from_column_slice(2, 2, &[1.0, 2.0, 3.0, 4.0]);
-/// let vec = matrix_to_vector::<f64>(&mat);
-///
-/// assert_eq!(vec.len(), 4);
-/// assert_eq!(VectorView::get(&vec, 0), 1.0);
-/// assert_eq!(VectorView::get(&vec, 3), 4.0);
-/// ```
-#[inline]
-pub fn matrix_to_vector<T: Scalar>(matrix: &linalg::Mat<T>) -> linalg::Vec<T>
-where
-	DefaultBackend: LinAlgBackend<T>,
-{
-	// Create a vector from the matrix's data in column-major order
-	let nrows = matrix.nrows();
-	let ncols = matrix.ncols();
-	VectorOps::from_fn(nrows * ncols, |idx| {
-		let j = idx / nrows;
-		let i = idx % nrows;
-		matrix.get(i, j)
-	})
+/// Overwrites every entry of `v` with an independent N(0, 1) sample.
+pub fn fill_normal_vector<T: Scalar, V: VectorOps<T>, R: Rng + ?Sized>(v: &mut V, rng: &mut R) {
+	v.map_mut(|_| standard_normal(rng));
 }
 
-/// Reshapes a vector's data into a matrix, writing the result into an existing matrix.
-///
-/// This function copies the vector's data into the provided mutable matrix
-/// in column-major order, useful for in-place manifold operations.
-///
-/// # Arguments
-///
-/// * `vector` - The source vector to interpret as a matrix
-/// * `result` - The target matrix to write into (must have correct dimensions)
-///
-/// # Panics
-///
-/// Panics in debug mode if `vector.len() != result.nrows() * result.ncols()`.
-///
-/// # Example
-///
-/// ```rust
-/// use riemannopt_manifolds::utils::vector_to_matrix_inplace;
-/// use crate::linalg::{self, VectorOps, MatrixOps, MatrixView};
-///
-/// let vec = linalg::Vec::<f64>::from_slice(&[1.0, 2.0, 3.0, 4.0]);
-/// let mut mat = linalg::Mat::<f64>::zeros(2, 2);
-/// vector_to_matrix_inplace::<f64>(&vec, &mut mat);
-/// assert_eq!(MatrixView::get(&mat, 0, 0), 1.0);
-/// assert_eq!(MatrixView::get(&mat, 1, 1), 4.0);
-/// ```
-#[inline]
-pub fn vector_to_matrix_inplace<T: Scalar>(vector: &linalg::Vec<T>, result: &mut linalg::Mat<T>)
-where
-	DefaultBackend: LinAlgBackend<T>,
-{
-	debug_assert_eq!(
-		vector.len(),
-		result.nrows() * result.ncols(),
-		"Vector length must equal nrows * ncols"
-	);
+/// Overwrites every entry of `m` with an independent N(0, 1) sample.
+pub fn fill_normal_matrix<T: Scalar, M: MatrixOps<T>, R: Rng + ?Sized>(m: &mut M, rng: &mut R) {
+	m.map_mut(|_| standard_normal(rng));
+}
 
-	let nrows = result.nrows();
-	for idx in 0..vector.len() {
-		let j = idx / nrows;
-		let i = idx % nrows;
-		*result.get_mut(i, j) = vector.get(idx);
+/// Replaces the leading `size`×`size` block of `mat` by its symmetric part
+/// (A + Aᵀ)/2.
+pub fn symmetrize_in_place<T: Scalar, M: MatrixOps<T>>(mat: &mut M, size: usize) {
+	let half = <T as Scalar>::from_f64(0.5);
+	for j in 0..size {
+		for i in j + 1..size {
+			let avg = half * (mat.get(i, j) + mat.get(j, i));
+			*mat.get_mut(i, j) = avg;
+			*mat.get_mut(j, i) = avg;
+		}
 	}
 }
 
-/// In-place general matrix multiplication (GEMM): C = alpha * A * B + beta * C.
+/// Solves A[..k, ..k] · z = rhs\[..k\] in place by Gaussian elimination with
+/// partial pivoting, for the leading k×k block of `a`; the solution
+/// overwrites `rhs[..k]`. `lu` must have at least k rows and columns and
+/// is used as scratch.
 ///
-/// This function performs matrix multiplication without allocating temporary storage,
-/// making it ideal for iterative algorithms where the same operation is performed
-/// repeatedly.
-///
-/// # Arguments
-///
-/// * `alpha` - Scalar multiplier for the product A * B
-/// * `a` - First matrix (m × k)
-/// * `b` - Second matrix (k × n)
-/// * `beta` - Scalar multiplier for the initial value of C
-/// * `c` - Result matrix (m × n), modified in-place
-///
-/// # Mathematical Operation
-///
-/// Computes: C ← αAB + βC
-///
-/// Common use cases:
-/// - `beta = 0`: Pure multiplication C = alpha * A * B
-/// - `beta = 1`: Accumulation C += alpha * A * B
-/// - `alpha = 1, beta = 0`: Simple multiplication C = A * B
-///
-/// # Performance
-///
-/// When available, this delegates to optimized BLAS implementations (OpenBLAS,
-/// Intel MKL, etc.) for maximum performance.
-///
-/// # Example
-///
-/// ```rust
-/// use riemannopt_manifolds::utils::gemm_inplace;
-/// use crate::linalg::{self, MatrixOps};
-///
-/// let a = linalg::Mat::<f64>::from_column_slice(2, 3, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
-/// let b = linalg::Mat::<f64>::from_column_slice(3, 2, &[7.0, 8.0, 9.0, 10.0, 11.0, 12.0]);
-/// let mut c = linalg::Mat::<f64>::zeros(2, 2);
-///
-/// // Compute C = A * B
-/// gemm_inplace(1.0, &a, &b, 0.0, &mut c);
-/// ```
-#[inline]
-pub fn gemm_inplace<T: Scalar>(
-	alpha: T,
-	a: &linalg::Mat<T>,
-	b: &linalg::Mat<T>,
-	beta: T,
-	c: &mut linalg::Mat<T>,
-) where
-	DefaultBackend: LinAlgBackend<T>,
-{
-	c.gemm(alpha, a.as_view(), b.as_view(), beta);
+/// Returns `false` if the block is singular to working precision.
+pub fn solve_leading_block<T: Scalar, M: MatrixOps<T>, V: VectorOps<T>>(
+	a: &M,
+	k: usize,
+	lu: &mut M,
+	rhs: &mut V,
+) -> bool {
+	for j in 0..k {
+		for i in 0..k {
+			*lu.get_mut(i, j) = a.get(i, j);
+		}
+	}
+	let scale = (0..k)
+		.flat_map(|j| (0..k).map(move |i| (i, j)))
+		.fold(T::zero(), |m, (i, j)| m.max(lu.get(i, j).abs()));
+	let tiny = scale * T::EPSILON * <T as crate::linalg::RealScalar>::from_usize(k.max(1));
+	for col in 0..k {
+		let pivot_row = (col..k)
+			.max_by(|&r, &s| {
+				lu.get(r, col)
+					.abs()
+					.partial_cmp(&lu.get(s, col).abs())
+					.unwrap_or(std::cmp::Ordering::Equal)
+			})
+			.unwrap_or(col);
+		if lu.get(pivot_row, col).abs() <= tiny {
+			return false;
+		}
+		if pivot_row != col {
+			for j in col..k {
+				let (top, bottom) = (lu.get(col, j), lu.get(pivot_row, j));
+				*lu.get_mut(col, j) = bottom;
+				*lu.get_mut(pivot_row, j) = top;
+			}
+			let (top, bottom) = (rhs.get(col), rhs.get(pivot_row));
+			*rhs.get_mut(col) = bottom;
+			*rhs.get_mut(pivot_row) = top;
+		}
+		let pivot = lu.get(col, col);
+		for row in col + 1..k {
+			let factor = lu.get(row, col) / pivot;
+			for j in col + 1..k {
+				let value = lu.get(row, j) - factor * lu.get(col, j);
+				*lu.get_mut(row, j) = value;
+			}
+			let value = rhs.get(row) - factor * rhs.get(col);
+			*rhs.get_mut(row) = value;
+		}
+	}
+	for row in (0..k).rev() {
+		let mut sum = rhs.get(row);
+		for j in row + 1..k {
+			sum -= lu.get(row, j) * rhs.get(j);
+		}
+		*rhs.get_mut(row) = sum / lu.get(row, row);
+	}
+	true
 }
 
-/// In-place general matrix-vector multiplication (GEMV): y = alpha * A * x + beta * y.
+/// Inverts the leading k×k block of `a` into the leading block of `inv` by
+/// Gauss–Jordan elimination with partial pivoting, using `lu` as scratch.
 ///
-/// This function performs matrix-vector multiplication without allocating temporary
-/// storage, crucial for efficient gradient computations and vector transport operations.
-///
-/// # Arguments
-///
-/// * `alpha` - Scalar multiplier for the product A * x
-/// * `a` - Matrix (m × n)
-/// * `x` - Vector (n × 1)
-/// * `beta` - Scalar multiplier for the initial value of y
-/// * `y` - Result vector (m × 1), modified in-place
-///
-/// # Mathematical Operation
-///
-/// Computes: y ← αAx + βy
-///
-/// Common use cases:
-/// - `beta = 0`: Pure multiplication y = alpha * A * x
-/// - `beta = 1`: Accumulation y += alpha * A * x
-/// - `alpha = 1, beta = 0`: Simple multiplication y = A * x
-///
-/// # Performance
-///
-/// When available, this delegates to optimized BLAS implementations for
-/// maximum performance.
-///
-/// # Example
-///
-/// ```rust
-/// use riemannopt_manifolds::utils::gemv_inplace;
-/// use crate::linalg::{self, MatrixOps, VectorOps};
-///
-/// let a = linalg::Mat::<f64>::from_column_slice(2, 3, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
-/// let x = linalg::Vec::<f64>::from_slice(&[7.0, 8.0, 9.0]);
-/// let mut y = linalg::Vec::<f64>::zeros(2);
-///
-/// // Compute y = A * x
-/// gemv_inplace(1.0, &a, &x, 0.0, &mut y);
-/// ```
-#[inline]
-pub fn gemv_inplace<T: Scalar>(
-	alpha: T,
-	a: &linalg::Mat<T>,
-	x: &linalg::Vec<T>,
-	beta: T,
-	y: &mut linalg::Vec<T>,
-) where
-	DefaultBackend: LinAlgBackend<T>,
-{
-	// Compute y = alpha * A * x + beta * y
-	// First scale y by beta
-	y.scale_mut(beta);
-	// Then add alpha * A * x
-	let ax = a.mat_vec(x);
-	y.axpy(alpha, &ax, T::one());
+/// Returns `false` if the block is singular to working precision.
+pub fn invert_leading_block<T: Scalar, M: MatrixOps<T>>(
+	a: &M,
+	k: usize,
+	lu: &mut M,
+	inv: &mut M,
+) -> bool {
+	let mut scale = T::zero();
+	for j in 0..k {
+		for i in 0..k {
+			let v = a.get(i, j);
+			*lu.get_mut(i, j) = v;
+			*inv.get_mut(i, j) = if i == j { T::one() } else { T::zero() };
+			scale = scale.max(v.abs());
+		}
+	}
+	let tiny = scale * T::EPSILON * <T as crate::linalg::RealScalar>::from_usize(k.max(1));
+	for col in 0..k {
+		let mut pivot_row = col;
+		for r in col + 1..k {
+			if lu.get(r, col).abs() > lu.get(pivot_row, col).abs() {
+				pivot_row = r;
+			}
+		}
+		if lu.get(pivot_row, col).abs() <= tiny {
+			return false;
+		}
+		if pivot_row != col {
+			for j in 0..k {
+				let (top, bottom) = (lu.get(col, j), lu.get(pivot_row, j));
+				*lu.get_mut(col, j) = bottom;
+				*lu.get_mut(pivot_row, j) = top;
+				let (top, bottom) = (inv.get(col, j), inv.get(pivot_row, j));
+				*inv.get_mut(col, j) = bottom;
+				*inv.get_mut(pivot_row, j) = top;
+			}
+		}
+		let pivot_inv = lu.get(col, col).recip();
+		for j in 0..k {
+			let (l, v) = (lu.get(col, j) * pivot_inv, inv.get(col, j) * pivot_inv);
+			*lu.get_mut(col, j) = l;
+			*inv.get_mut(col, j) = v;
+		}
+		for row in 0..k {
+			if row == col {
+				continue;
+			}
+			let factor = lu.get(row, col);
+			if factor == T::zero() {
+				continue;
+			}
+			for j in 0..k {
+				let l = lu.get(row, j) - factor * lu.get(col, j);
+				*lu.get_mut(row, j) = l;
+				let v = inv.get(row, j) - factor * inv.get(col, j);
+				*inv.get_mut(row, j) = v;
+			}
+		}
+	}
+	true
 }

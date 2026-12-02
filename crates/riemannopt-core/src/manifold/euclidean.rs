@@ -78,7 +78,7 @@ impl<T: Scalar, B: LinAlgBackend<T>> Euclidean<T, B> {
 
 	/// Returns the dimension of the space.
 	#[inline]
-	pub fn dim(&self) -> usize {
+	pub const fn dim(&self) -> usize {
 		self.n
 	}
 }
@@ -93,7 +93,10 @@ where
 	type Workspace = ();
 
 	#[inline]
-	fn name(&self) -> &str {
+	fn create_workspace(&self, _proto_point: &Self::Point) -> Self::Workspace {}
+
+	#[inline]
+	fn name(&self) -> &'static str {
 		"Euclidean"
 	}
 
@@ -132,6 +135,20 @@ where
 		_ws: &mut (),
 	) {
 		result.copy_from(vector);
+	}
+
+	/// The space is flat: Hess f = ∇²f.
+	#[inline]
+	fn euclidean_to_riemannian_hessian(
+		&self,
+		_point: &Self::Point,
+		_euclidean_grad: &Self::TangentVector,
+		euclidean_hvp: &Self::TangentVector,
+		_tangent_vector: &Self::TangentVector,
+		result: &mut Self::TangentVector,
+		_ws: &mut (),
+	) {
+		result.copy_from(euclidean_hvp);
 	}
 
 	/// ⟨u, v⟩_x = u^T v
@@ -192,7 +209,7 @@ where
 
 	/// Γ_{x→y}(v) = v  (flat space — identity transport)
 	#[inline]
-	fn parallel_transport(
+	fn vector_transport(
 		&self,
 		_from: &Self::Point,
 		_to: &Self::Point,
@@ -203,17 +220,21 @@ where
 		result.copy_from(vector);
 	}
 
-	fn random_point(&self, result: &mut Self::Point) {
-		let mut rng = rand::rng();
+	fn random_point<R: rand::Rng + ?Sized>(&self, rng: &mut R, result: &mut Self::Point) {
 		let normal = StandardNormal;
 		for i in 0..self.n {
-			*result.get_mut(i) = <T as Scalar>::from_f64(normal.sample(&mut rng));
+			*result.get_mut(i) = <T as Scalar>::from_f64(normal.sample(rng));
 		}
 	}
 
-	fn random_tangent(&self, _point: &Self::Point, result: &mut Self::TangentVector) {
+	fn random_tangent<R: rand::Rng + ?Sized>(
+		&self,
+		_point: &Self::Point,
+		rng: &mut R,
+		result: &mut Self::TangentVector,
+	) {
 		// In ℝ^n every vector is tangent — just generate a random unit vector
-		self.random_point(result);
+		self.random_point(rng, result);
 		let norm = result.norm();
 		if norm > T::zero() {
 			result.div_scalar_mut(norm);
@@ -229,16 +250,6 @@ where
 		diff.copy_from(y);
 		diff.sub_assign(x);
 		diff.norm()
-	}
-
-	#[inline]
-	fn has_exact_exp_log(&self) -> bool {
-		true
-	}
-
-	#[inline]
-	fn is_flat(&self) -> bool {
-		true
 	}
 
 	// ════════════════════════════════════════════════════════════════════════
@@ -258,6 +269,16 @@ where
 	#[inline]
 	fn axpy_tangent(&self, alpha: T, x: &Self::TangentVector, y: &mut Self::TangentVector) {
 		y.axpy(alpha, x, T::one());
+	}
+
+	#[inline]
+	fn copy_point(&self, dst: &mut Self::Point, src: &Self::Point) {
+		dst.copy_from(src);
+	}
+
+	#[inline]
+	fn copy_tangent(&self, dst: &mut Self::TangentVector, src: &Self::TangentVector) {
+		dst.copy_from(src);
 	}
 
 	#[inline]

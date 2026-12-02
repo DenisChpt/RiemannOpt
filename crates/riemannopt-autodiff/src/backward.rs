@@ -43,6 +43,7 @@ pub fn backward_pass<T: RealScalar, B: LinAlgBackend<T>>(
 // ═══════════════════════════════════════════════════════════════════════
 
 #[inline]
+#[expect(clippy::too_many_lines, reason = "one arm per operation of the tape")]
 fn backward_op<T: RealScalar, B: LinAlgBackend<T>>(
 	pool: &BufferPool<T, B>,
 	grad: &mut BufferPool<T, B>,
@@ -80,7 +81,7 @@ fn backward_op<T: RealScalar, B: LinAlgBackend<T>>(
 			let ga = grad.scalar_mut(SVar(a));
 			*ga += go / vb;
 			let gb = grad.scalar_mut(SVar(b));
-			*gb -= go * va / (vb * vb);
+			*gb -= go * va / vb.powi(2);
 		}
 		Op::PowS { base, exp, out } => {
 			let go = grad.scalar(SVar(out));
@@ -133,8 +134,16 @@ fn backward_op<T: RealScalar, B: LinAlgBackend<T>>(
 		Op::AbsS { a, out } => {
 			let go = grad.scalar(SVar(out));
 			let va = pool.scalar(SVar(a));
+			// The minimum-norm subgradient: 0 at 0, where signum gives ±1.
+			let slope = if va > T::zero() {
+				T::one()
+			} else if va < T::zero() {
+				-T::one()
+			} else {
+				T::zero()
+			};
 			let ga = grad.scalar_mut(SVar(a));
-			*ga += go * va.signum();
+			*ga += go * slope;
 		}
 
 		// ── Vector ← Vector × Vector ─────────────────────────────────
@@ -182,14 +191,7 @@ fn backward_op<T: RealScalar, B: LinAlgBackend<T>>(
 				}
 			}
 			let va_slice = pool.vector(VVar(a)).as_slice();
-			if b != a {
-				let (gb, go) = grad.vectors_mut_pair(b, out);
-				let gb_s = gb.as_mut_slice();
-				let go_s = go.as_slice();
-				for i in 0..gb_s.len() {
-					gb_s[i] += go_s[i] * va_slice[i];
-				}
-			} else {
+			if b == a {
 				// a == b:  grad_a += grad_out ⊙ val(a) already done above,
 				// and grad_b is the same slot, so repeat
 				let (ga, go) = grad.vectors_mut_pair(a, out);
@@ -197,6 +199,13 @@ fn backward_op<T: RealScalar, B: LinAlgBackend<T>>(
 				let go_s = go.as_slice();
 				for i in 0..ga_s.len() {
 					ga_s[i] += go_s[i] * va_slice[i];
+				}
+			} else {
+				let (gb, go) = grad.vectors_mut_pair(b, out);
+				let gb_s = gb.as_mut_slice();
+				let go_s = go.as_slice();
+				for i in 0..gb_s.len() {
+					gb_s[i] += go_s[i] * va_slice[i];
 				}
 			}
 		}
@@ -223,17 +232,9 @@ fn backward_op<T: RealScalar, B: LinAlgBackend<T>>(
 			// grad_a += go * val(b)
 			let val_b = pool.vector(VVar(b));
 			grad.vector_mut(VVar(a)).axpy(go, val_b, T::one());
-			// grad_b += go * val(a)
-			if b != a {
-				let val_a = pool.vector(VVar(a));
-				grad.vector_mut(VVar(b)).axpy(go, val_a, T::one());
-			} else {
-				// a == b → grad_a already got both contributions
-				// Actually no: dot(a, a) → d/da = 2*go*a, first axpy gave go*a,
-				// need another go*a.
-				let val_a = pool.vector(VVar(a));
-				grad.vector_mut(VVar(a)).axpy(go, val_a, T::one());
-			}
+			// grad_b += go * val(a), the same slot when a == b: 2 go a.
+			let val_a = pool.vector(VVar(a));
+			grad.vector_mut(VVar(b)).axpy(go, val_a, T::one());
 		}
 		Op::NormV { v, out } => {
 			// d/dv ||v|| = v / ||v||
@@ -388,14 +389,9 @@ fn backward_op<T: RealScalar, B: LinAlgBackend<T>>(
 			// grad_a += go * val(b)
 			let val_b = pool.matrix(MVar(b));
 			grad.matrix_mut(MVar(a)).mat_axpy(go, val_b, T::one());
-			// grad_b += go * val(a)
-			if b != a {
-				let val_a = pool.matrix(MVar(a));
-				grad.matrix_mut(MVar(b)).mat_axpy(go, val_a, T::one());
-			} else {
-				let val_a = pool.matrix(MVar(a));
-				grad.matrix_mut(MVar(a)).mat_axpy(go, val_a, T::one());
-			}
+			// grad_b += go * val(a), the same slot when a == b: 2 go A.
+			let val_a = pool.matrix(MVar(a));
+			grad.matrix_mut(MVar(b)).mat_axpy(go, val_a, T::one());
 		}
 
 		// ── Fused operators ──────────────────────────────────────────
@@ -433,16 +429,17 @@ fn backward_op<T: RealScalar, B: LinAlgBackend<T>>(
 			}
 		}
 		Op::QuadForm { x, a, ax, out } => {
-			// out = x^T · A · x, ax = A·x (saved scratch)
+			// out = xᵀAx, ax = Ax (saved by the forward pass).
 			let go = grad.scalar(SVar(out));
 			let val_x = pool.vector(VVar(x));
 			let val_ax = pool.vector(VVar(ax));
-			let two = T::one() + T::one();
 
-			// grad_x += 2·go · A·x
-			grad.vector_mut(VVar(x)).axpy(two * go, val_ax, T::one());
+			// grad_x += go·(A + Aᵀ)x: A need not be symmetric.
+			let gx = grad.vector_mut(VVar(x));
+			gx.axpy(go, val_ax, T::one());
+			pool.matrix(MVar(a)).mat_t_vec_axpy(go, val_x, T::one(), gx);
 
-			// grad_A += go · (x ⊗ x^T)  (symmetric: x·x^T)
+			// grad_A += go·xxᵀ
 			grad.matrix_mut(MVar(a)).ger(go, val_x, val_x);
 		}
 	}

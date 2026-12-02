@@ -35,9 +35,15 @@ use crate::var::{MVar, SVar, VVar};
 ///
 /// # Example
 ///
-/// ```ignore
-/// let problem = AutoDiffProblem::<f64, FaerBackend, _>::new(|s, x| {
-///     let ax = s.mat_vec(a_var, x);
+/// ```
+/// use riemannopt_autodiff::AutoDiffProblem;
+/// use riemannopt_core::linalg::{DefaultBackend, Mat, MatrixOps};
+///
+/// // f(x) = xᵀAx; constants are recorded at every evaluation.
+/// let a = Mat::<f64>::from_fn(3, 3, |i, j| if i == j { 1.0 } else { 0.0 });
+/// let problem = AutoDiffProblem::<f64, DefaultBackend, _>::new(move |s, x| {
+///     let a = s.constant_matrix(&a);
+///     let ax = s.mat_vec(a, x);
 ///     s.dot(x, ax)
 /// });
 /// ```
@@ -69,7 +75,7 @@ where
 	F: Fn(&mut AdSession<T, B>, VVar) -> SVar,
 {
 	/// Creates a new autodiff problem from a closure.
-	pub fn new(f: F) -> Self {
+	pub const fn new(f: F) -> Self {
 		Self {
 			f,
 			_phantom: PhantomData,
@@ -84,16 +90,8 @@ pub struct AutoDiffWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	egrad: B::Vector,
 	/// Euclidean Hessian-vector product buffer.
 	ehvp: B::Vector,
-}
-
-impl<T: Scalar, B: LinAlgBackend<T>> Default for AutoDiffWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			session: AdSession::new(),
-			egrad: B::Vector::zeros(0),
-			ehvp: B::Vector::zeros(0),
-		}
-	}
+	/// x ± h·v for the finite-difference Hessian.
+	shifted: B::Vector,
 }
 
 impl<T, B, M, F> Problem<T, M> for AutoDiffProblem<T, B, F>
@@ -111,6 +109,7 @@ where
 			session: AdSession::new(),
 			egrad: B::Vector::zeros(n),
 			ehvp: B::Vector::zeros(n),
+			shifted: B::Vector::zeros(n),
 		}
 	}
 
@@ -160,6 +159,9 @@ where
 		cost
 	}
 
+	/// Hess f(x)\[v\] from the Euclidean Hessian-vector product
+	/// ∇²f(x)v ≈ (∇f(x + hv) − ∇f(x − hv)) / 2h, the AD gradient being
+	/// exact; the error is O(h²) + O(ε/h), about ε^{2/3} relative.
 	fn riemannian_hessian_vector_product(
 		&self,
 		manifold: &M,
@@ -169,7 +171,9 @@ where
 		ws: &mut Self::Workspace,
 		manifold_ws: &mut M::Workspace,
 	) {
-		let h = T::FD_CENTRAL_STEP;
+		// h = ε^{1/3}/max(1, ‖v‖) balances the O(h²) truncation error of
+		// central differences against the O(ε/h) rounding error.
+		let h = T::FD_CENTRAL_STEP / T::one().max(vector.norm());
 
 		// 1) Euclidean gradient at x (for curvature correction).
 		ws.session.reset();
@@ -179,19 +183,19 @@ where
 		ws.egrad.copy_from(ws.session.gradient_vector(x0));
 
 		// 2) Gradient at x + h·v
-		let mut point_plus = point.clone();
-		point_plus.axpy(h, vector, T::one());
+		ws.shifted.copy_from(point);
+		ws.shifted.axpy(h, vector, T::one());
 		ws.session.reset();
-		let xp = ws.session.input_vector(&point_plus);
+		let xp = ws.session.input_vector(&ws.shifted);
 		let lp = (self.f)(&mut ws.session, xp);
 		ws.session.backward(lp);
 		ws.ehvp.copy_from(ws.session.gradient_vector(xp));
 
 		// 3) Gradient at x - h·v
-		let mut point_minus = point.clone();
-		point_minus.axpy(T::zero() - h, vector, T::one());
+		ws.shifted.copy_from(point);
+		ws.shifted.axpy(-h, vector, T::one());
 		ws.session.reset();
-		let xm = ws.session.input_vector(&point_minus);
+		let xm = ws.session.input_vector(&ws.shifted);
 		let lm = (self.f)(&mut ws.session, xm);
 		ws.session.backward(lm);
 
@@ -244,7 +248,9 @@ where
 	B: LinAlgBackend<T>,
 	F: Fn(&mut AdSession<T, B>, MVar) -> SVar,
 {
-	pub fn new(f: F) -> Self {
+	/// Creates the problem from a closure recording the cost of a matrix
+	/// point.
+	pub const fn new(f: F) -> Self {
 		Self {
 			f,
 			_phantom: PhantomData,
@@ -257,16 +263,8 @@ pub struct AutoDiffMatWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	session: AdSession<T, B>,
 	egrad: B::Matrix,
 	ehvp: B::Matrix,
-}
-
-impl<T: Scalar, B: LinAlgBackend<T>> Default for AutoDiffMatWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			session: AdSession::new(),
-			egrad: B::Matrix::zeros(0, 0),
-			ehvp: B::Matrix::zeros(0, 0),
-		}
-	}
+	/// X ± h·V for the finite-difference Hessian.
+	shifted: B::Matrix,
 }
 
 impl<T, B, M, F> Problem<T, M> for AutoDiffMatProblem<T, B, F>
@@ -284,6 +282,7 @@ where
 			session: AdSession::new(),
 			egrad: B::Matrix::zeros(r, c),
 			ehvp: B::Matrix::zeros(r, c),
+			shifted: B::Matrix::zeros(r, c),
 		}
 	}
 
@@ -333,6 +332,9 @@ where
 		cost
 	}
 
+	/// Hess f(x)\[v\] from the Euclidean Hessian-vector product
+	/// ∇²f(x)v ≈ (∇f(x + hv) − ∇f(x − hv)) / 2h, the AD gradient being
+	/// exact; the error is O(h²) + O(ε/h), about ε^{2/3} relative.
 	fn riemannian_hessian_vector_product(
 		&self,
 		manifold: &M,
@@ -342,7 +344,8 @@ where
 		ws: &mut Self::Workspace,
 		manifold_ws: &mut M::Workspace,
 	) {
-		let h = T::FD_CENTRAL_STEP;
+		// h = ε^{1/3}/max(1, ‖V‖_F), as for the vector variant.
+		let h = T::FD_CENTRAL_STEP / T::one().max(vector.norm());
 
 		// Euclidean gradient at x
 		ws.session.reset();
@@ -352,19 +355,19 @@ where
 		ws.egrad.copy_from(ws.session.gradient_matrix(x0));
 
 		// Gradient at x + h·v
-		let mut point_plus = point.clone();
-		point_plus.mat_axpy(h, vector, T::one());
+		ws.shifted.copy_from(point);
+		ws.shifted.mat_axpy(h, vector, T::one());
 		ws.session.reset();
-		let xp = ws.session.input_matrix(&point_plus);
+		let xp = ws.session.input_matrix(&ws.shifted);
 		let lp = (self.f)(&mut ws.session, xp);
 		ws.session.backward(lp);
 		ws.ehvp.copy_from(ws.session.gradient_matrix(xp));
 
 		// Gradient at x - h·v
-		let mut point_minus = point.clone();
-		point_minus.mat_axpy(T::zero() - h, vector, T::one());
+		ws.shifted.copy_from(point);
+		ws.shifted.mat_axpy(-h, vector, T::one());
 		ws.session.reset();
-		let xm = ws.session.input_matrix(&point_minus);
+		let xm = ws.session.input_matrix(&ws.shifted);
 		let lm = (self.f)(&mut ws.session, xm);
 		ws.session.backward(lm);
 

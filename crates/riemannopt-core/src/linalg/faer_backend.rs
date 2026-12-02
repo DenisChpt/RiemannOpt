@@ -15,18 +15,24 @@
 //! - GEMM variants use faer's native transpose views (stride swap, zero-alloc).
 //! - `column()`, `columns()`, `rows()` return borrowed views — no heap allocation.
 
-use faer::linalg::solvers::{DenseSolveCore, Solve};
-use faer::{Col, ColRef, Conj, Mat, MatRef, Side};
+use faer::linalg::solvers::DenseSolveCore;
+use faer::mat::AsMatMut;
+use faer::{Col, ColRef, Conj, Mat, MatRef, Par};
 
 use super::traits::{
-	DecompositionOps, LinAlgBackend, MatrixOps, MatrixView, VectorOps, VectorView,
+	DecompositionOps, ElementWise, LinAlgBackend, MatrixOps, MatrixView, VectorOps, VectorView,
 };
 use faer::dyn_stack::{MemBuffer, MemStack, StackReq};
+use faer::linalg::cholesky::llt;
+use faer::linalg::cholesky::llt::factor::LltRegularization;
+use faer::linalg::evd::{self, ComputeEigenvectors};
 use faer::linalg::householder;
 use faer::linalg::qr::no_pivoting::factor;
-use faer::reborrow::*;
+use faer::linalg::svd::{self, ComputeSvdVectors};
+use faer::linalg::{temp_mat_scratch, temp_mat_zeroed};
+use faer::reborrow::{Reborrow, ReborrowMut};
 
-use super::parallel_policy::Policy;
+use super::parallel_policy;
 // ═══════════════════════════════════════════════════════════════════════════
 //  Backend marker type
 // ═══════════════════════════════════════════════════════════════════════════
@@ -194,6 +200,10 @@ macro_rules! impl_faer_vector_ops {
 			}
 
 			#[inline]
+			#[expect(
+				clippy::float_cmp,
+				reason = "β = 0 and β = 1 are exact flags of the BLAS convention"
+			)]
 			fn axpy(&mut self, alpha: $t, x: &Self, beta: $t) {
 				if beta == 0.0 {
 					faer::zip!(self.as_mut(), x.as_ref()).for_each(|faer::unzip!(s, x)| {
@@ -282,6 +292,25 @@ macro_rules! impl_faer_vector_ops {
 impl_faer_vector_ops!(f32);
 impl_faer_vector_ops!(f64);
 
+/// ⟨A, B⟩_F as a sum of SIMD column inner products.
+///
+/// A scalar `zip!` accumulation cannot be vectorised (floating-point addition
+/// is not associative), whereas `inner_prod` uses several SIMD accumulators.
+#[inline]
+fn frobenius_dot<T: faer::traits::RealField>(a: MatRef<'_, T>, b: MatRef<'_, T>) -> T {
+	debug_assert_eq!((a.nrows(), a.ncols()), (b.nrows(), b.ncols()));
+	let mut sum = T::zero_impl();
+	for j in 0..a.ncols() {
+		sum += faer::linalg::matmul::dot::inner_prod(
+			a.col(j).transpose(),
+			Conj::No,
+			b.col(j),
+			Conj::No,
+		);
+	}
+	sum
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 //  MatrixView for faer::MatRef<'_, T>  (borrowed view)
 // ═══════════════════════════════════════════════════════════════════════════
@@ -336,11 +365,7 @@ macro_rules! impl_faer_matrix_view_for_matref {
 
 			#[inline]
 			fn frobenius_dot(&self, other: &Self) -> $t {
-				let mut sum: $t = 0.0;
-				faer::zip!(self, other).for_each(|faer::unzip!(a, b)| {
-					sum += *a * *b;
-				});
-				sum
+				frobenius_dot(*self, *other)
 			}
 		}
 	};
@@ -403,11 +428,7 @@ macro_rules! impl_faer_matrix_view_for_mat {
 
 			#[inline]
 			fn frobenius_dot(&self, other: &Self) -> $t {
-				let mut sum: $t = 0.0;
-				faer::zip!(self, other).for_each(|faer::unzip!(a, b)| {
-					sum += *a * *b;
-				});
-				sum
+				frobenius_dot(self.as_ref(), other.as_ref())
 			}
 		}
 	};
@@ -460,11 +481,7 @@ macro_rules! impl_faer_matrix_ops {
 			// ── View accessors (zero-alloc) ──────────────────────────
 
 			#[inline]
-			fn view_from_column_slice<'a>(
-				nrows: usize,
-				ncols: usize,
-				data: &'a [$t],
-			) -> Self::View<'a> {
+			fn view_from_column_slice(nrows: usize, ncols: usize, data: &[$t]) -> Self::View<'_> {
 				faer::MatRef::from_column_major_slice(data, nrows, ncols)
 			}
 
@@ -525,45 +542,8 @@ macro_rules! impl_faer_matrix_ops {
 			}
 
 			#[inline]
-			fn as_slice(&self) -> &[$t] {
-				let ptr = self.as_ptr();
-				let nrows = (*self).nrows();
-				let ncols = (*self).ncols();
-				let stride = self.col_stride();
-				if ncols <= 1 || stride == nrows as isize {
-					let len = if ncols == 0 {
-						0
-					} else {
-						stride as usize * (ncols - 1) + nrows
-					};
-					unsafe { std::slice::from_raw_parts(ptr, len) }
-				} else {
-					panic!(
-						"faer::Mat as_slice: non-contiguous layout \
-						 (col_stride={stride} != nrows={nrows})"
-					);
-				}
-			}
-
-			#[inline]
-			fn as_mut_slice(&mut self) -> &mut [$t] {
-				let ptr = self.as_ptr_mut();
-				let nrows = (*self).nrows();
-				let ncols = (*self).ncols();
-				let stride = self.col_stride();
-				if ncols <= 1 || stride == nrows as isize {
-					let len = if ncols == 0 {
-						0
-					} else {
-						stride as usize * (ncols - 1) + nrows
-					};
-					unsafe { std::slice::from_raw_parts_mut(ptr, len) }
-				} else {
-					panic!(
-						"faer::Mat as_mut_slice: non-contiguous layout \
-						 (col_stride={stride} != nrows={nrows})"
-					);
-				}
+			fn column_as_slice(&self, j: usize) -> &[$t] {
+				self.col_as_slice(j)
 			}
 
 			#[inline]
@@ -631,6 +611,10 @@ macro_rules! impl_faer_matrix_ops {
 			// ── In-place element-wise ────────────────────────────────
 
 			#[inline]
+			#[expect(
+				clippy::float_cmp,
+				reason = "β = 0 and β = 1 are exact flags of the BLAS convention"
+			)]
 			fn mat_axpy(&mut self, alpha: $t, x: &Self, beta: $t) {
 				if beta == 0.0 {
 					faer::zip!(self.as_mut(), x.as_ref()).for_each(|faer::unzip!(s, x)| {
@@ -650,9 +634,11 @@ macro_rules! impl_faer_matrix_ops {
 			// ── In-place Matrix-Vector ───────────────────────────────
 
 			#[inline]
+			#[expect(
+				clippy::float_cmp,
+				reason = "β = 0 and β = 1 are exact flags of the BLAS convention"
+			)]
 			fn mat_vec_axpy(&self, alpha: $t, x: &Self::Col, beta: $t, y: &mut Self::Col) {
-				// y = alpha * A * x + beta * y
-				// Use faer's SIMD-optimized matmul with as_mat() for zero-copy Col→MatRef
 				let accum = if beta == 0.0 {
 					faer::Accum::Replace
 				} else {
@@ -667,14 +653,16 @@ macro_rules! impl_faer_matrix_ops {
 					self.as_ref(),
 					x.as_ref().as_mat(),
 					alpha,
-					Policy::get_or_init().gemv(self.nrows(), self.ncols()),
+					parallel_policy::gemv(self.nrows(), self.ncols()),
 				);
 			}
 
 			#[inline]
+			#[expect(
+				clippy::float_cmp,
+				reason = "β = 0 and β = 1 are exact flags of the BLAS convention"
+			)]
 			fn mat_t_vec_axpy(&self, alpha: $t, x: &Self::Col, beta: $t, y: &mut Self::Col) {
-				// y = alpha * A^T * x + beta * y
-				// Uses faer's native transpose view (stride swap, zero-alloc).
 				let accum = if beta == 0.0 {
 					faer::Accum::Replace
 				} else {
@@ -689,7 +677,7 @@ macro_rules! impl_faer_matrix_ops {
 					self.as_ref().transpose(),
 					x.as_ref().as_mat(),
 					alpha,
-					Policy::get_or_init().gemv(self.ncols(), self.nrows()),
+					parallel_policy::gemv(self.ncols(), self.nrows()),
 				);
 			}
 
@@ -701,16 +689,13 @@ macro_rules! impl_faer_matrix_ops {
 					self.as_ref(),
 					x.as_ref().as_mat(),
 					1.0 as $t,
-					Policy::get_or_init().gemv(self.nrows(), self.ncols()),
+					parallel_policy::gemv(self.nrows(), self.ncols()),
 				);
 			}
 
 			#[inline]
 			fn ger(&mut self, alpha: $t, x: &Self::Col, y: &Self::Col) {
-				// self += alpha * x * y^T  (rank-1 update)
-				// Uses faer's native matmul with column-as-matrix views.
-				// Rank-1: GEMM(m, n, 1) — always sequential for practical sizes.
-				let par = Policy::get_or_init().gemm(self.nrows(), self.ncols(), 1);
+				let par = parallel_policy::gemm(self.nrows(), self.ncols(), 1);
 				faer::linalg::matmul::matmul(
 					self.as_mut(),
 					faer::Accum::Add,
@@ -754,8 +739,12 @@ macro_rules! impl_faer_matrix_ops {
 			// ── GEMM (view operands) ─────────────────────────────────
 
 			#[inline]
+			#[expect(
+				clippy::float_cmp,
+				reason = "β = 0 and β = 1 are exact flags of the BLAS convention"
+			)]
 			fn gemm(&mut self, alpha: $t, a: Self::View<'_>, b: Self::View<'_>, beta: $t) {
-				let par = Policy::get_or_init().gemm(self.nrows(), self.ncols(), a.ncols());
+				let par = parallel_policy::gemm(self.nrows(), self.ncols(), a.ncols());
 				if beta == 0.0 {
 					faer::linalg::matmul::matmul(
 						self.as_mut(),
@@ -766,32 +755,21 @@ macro_rules! impl_faer_matrix_ops {
 						par,
 					);
 				} else if beta == 1.0 {
-					faer::linalg::matmul::matmul(
-						self.as_mut(),
-						faer::Accum::Add,
-						a,
-						b,
-						alpha,
-						par,
-					);
+					faer::linalg::matmul::matmul(self.as_mut(), faer::Accum::Add, a, b, alpha, par);
 				} else {
 					*self *= faer::Scale(beta);
-					faer::linalg::matmul::matmul(
-						self.as_mut(),
-						faer::Accum::Add,
-						a,
-						b,
-						alpha,
-						par,
-					);
+					faer::linalg::matmul::matmul(self.as_mut(), faer::Accum::Add, a, b, alpha, par);
 				}
 			}
 
 			#[inline]
+			#[expect(
+				clippy::float_cmp,
+				reason = "β = 0 and β = 1 are exact flags of the BLAS convention"
+			)]
 			fn gemm_at(&mut self, alpha: $t, a: Self::View<'_>, b: Self::View<'_>, beta: $t) {
-				// Zero-cost transpose: stride swap on the view, no allocation.
 				let at = a.transpose();
-				let par = Policy::get_or_init().gemm_t(self.nrows(), self.ncols(), a.nrows());
+				let par = parallel_policy::gemm(self.nrows(), self.ncols(), a.nrows());
 				if beta == 0.0 {
 					faer::linalg::matmul::matmul(
 						self.as_mut(),
@@ -824,9 +802,13 @@ macro_rules! impl_faer_matrix_ops {
 			}
 
 			#[inline]
+			#[expect(
+				clippy::float_cmp,
+				reason = "β = 0 and β = 1 are exact flags of the BLAS convention"
+			)]
 			fn gemm_bt(&mut self, alpha: $t, a: Self::View<'_>, b: Self::View<'_>, beta: $t) {
 				let bt = b.transpose();
-				let par = Policy::get_or_init().gemm_t(self.nrows(), self.ncols(), a.ncols());
+				let par = parallel_policy::gemm(self.nrows(), self.ncols(), a.ncols());
 				if beta == 0.0 {
 					faer::linalg::matmul::matmul(
 						self.as_mut(),
@@ -885,8 +867,6 @@ macro_rules! impl_faer_decomposition_ops {
 				let k = nrows.min(ncols);
 				let block_size = factor::recommended_block_size::<$t>(nrows, ncols);
 
-				// Allocate scratch for the global parallelism level so the
-				// buffer is large enough when Policy dispatches to Rayon.
 				let qr_req = factor::qr_in_place_scratch::<$t>(
 					nrows,
 					ncols,
@@ -921,18 +901,14 @@ macro_rules! impl_faer_decomposition_ops {
 
 				let mut stack = MemStack::new(scratch);
 
-				// 1. Factorize in-place: R in upper triangle,
-				//    Householder vectors in strict lower triangle,
-				//    block-reflector coefficients in h_factor.
 				factor::qr_in_place(
 					self.as_mut(),
 					h_factor.as_mut(),
-					Policy::get_or_init().qr(m, n),
+					parallel_policy::qr(m, n),
 					stack.rb_mut(),
 					Default::default(),
 				);
 
-				// 2. Extract R (upper triangle of first k rows).
 				r.fill(0.0 as $t);
 				for j in 0..n {
 					let i_end = (j + 1).min(k);
@@ -941,7 +917,6 @@ macro_rules! impl_faer_decomposition_ops {
 					}
 				}
 
-				// 3. Reconstruct thin Q: identity → apply H₁H₂…Hₖ.
 				q.fill(0.0 as $t);
 				for i in 0..k {
 					q[(i, i)] = 1.0 as $t;
@@ -952,14 +927,54 @@ macro_rules! impl_faer_decomposition_ops {
 					h_factor.as_ref(),
 					Conj::No,
 					q.as_mut(),
-					Policy::get_or_init().householder_apply(m, k, k),
+					parallel_policy::qr(m, k),
 					stack.rb_mut(),
 				);
 			}
 
+			// ── Scratch for the other decompositions ─────────────────
+
+			fn create_svd_scratch(nrows: usize, ncols: usize) -> MemBuffer {
+				let k = nrows.min(ncols);
+				MemBuffer::new(StackReq::all_of(&[
+					temp_mat_scratch::<$t>(ncols, k),
+					svd::svd_scratch::<$t>(
+						nrows,
+						ncols,
+						ComputeSvdVectors::Thin,
+						ComputeSvdVectors::Thin,
+						faer::get_global_parallelism(),
+						Default::default(),
+					),
+				]))
+			}
+
+			fn create_eigen_scratch(n: usize) -> MemBuffer {
+				MemBuffer::new(evd::self_adjoint_evd_scratch::<$t>(
+					n,
+					ComputeEigenvectors::Yes,
+					faer::get_global_parallelism(),
+					Default::default(),
+				))
+			}
+
+			fn create_cholesky_scratch(n: usize, rhs_ncols: usize) -> MemBuffer {
+				MemBuffer::new(StackReq::all_of(&[
+					temp_mat_scratch::<$t>(n, n),
+					StackReq::any_of(&[
+						llt::factor::cholesky_in_place_scratch::<$t>(
+							n,
+							Par::Seq,
+							Default::default(),
+						),
+						llt::solve::solve_in_place_scratch::<$t>(n, rhs_ncols, Par::Seq),
+					]),
+				]))
+			}
+
 			// ── SVD ──────────────────────────────────────────────────
 			#[inline]
-			fn svd(&self, u: &mut Self, s: &mut Col<$t>, vt: &mut Self) {
+			fn svd(&self, u: &mut Self, s: &mut Col<$t>, vt: &mut Self, scratch: &mut MemBuffer) {
 				let m = self.nrows();
 				let n = self.ncols();
 				let k = m.min(n);
@@ -968,74 +983,114 @@ macro_rules! impl_faer_decomposition_ops {
 				debug_assert_eq!(s.nrows(), k);
 				debug_assert_eq!((vt.nrows(), vt.ncols()), (k, n));
 
-				let decomp = self.thin_svd().expect("SVD failed");
-				u.as_mut().copy_from(decomp.U());
-				s.as_mut().copy_from(decomp.S().column_vector());
-				vt.as_mut().copy_from(decomp.V().transpose());
+				let mut stack = MemStack::new(scratch);
+				let (mut v, stack) = temp_mat_zeroed::<$t, _, _>(n, k, stack.rb_mut());
+				let mut v = v.as_mat_mut();
+				svd::svd(
+					self.as_ref(),
+					s.as_diagonal_mut(),
+					Some(u.as_mut()),
+					Some(v.rb_mut()),
+					parallel_policy::qr(m, n),
+					stack,
+					Default::default(),
+				)
+				.expect("the SVD iteration converges for finite matrices");
+				vt.as_mut().copy_from(v.transpose());
 			}
 
 			// ── Symmetric Eigen ──────────────────────────────────────
 			#[inline]
-			fn symmetric_eigen(&self, eigenvalues: &mut Col<$t>, eigenvectors: &mut Self) {
+			fn symmetric_eigen(
+				&self,
+				eigenvalues: &mut Col<$t>,
+				eigenvectors: &mut Self,
+				scratch: &mut MemBuffer,
+			) {
 				let n = self.nrows();
 				debug_assert_eq!(self.ncols(), n);
 				debug_assert_eq!(eigenvalues.nrows(), n);
 				debug_assert_eq!((eigenvectors.nrows(), eigenvectors.ncols()), (n, n));
 
-				let decomp = self
-					.self_adjoint_eigen(Side::Lower)
-					.expect("Eigendecomposition failed");
-				eigenvalues.as_mut().copy_from(decomp.S().column_vector());
-				eigenvectors.as_mut().copy_from(decomp.U());
+				let mut stack = MemStack::new(scratch);
+				evd::self_adjoint_evd(
+					self.as_ref(),
+					eigenvalues.as_diagonal_mut(),
+					Some(eigenvectors.as_mut()),
+					parallel_policy::qr(n, n),
+					stack.rb_mut(),
+					Default::default(),
+				)
+				.expect("the eigenvalue iteration converges for finite matrices");
 			}
 
 			// ── Cholesky ─────────────────────────────────────────────
 			#[inline]
-			fn cholesky(&self, l: &mut Self) -> bool {
+			fn cholesky(&self, l: &mut Self, scratch: &mut MemBuffer) -> bool {
 				let n = self.nrows();
 				debug_assert_eq!(self.ncols(), n);
 				debug_assert_eq!((l.nrows(), l.ncols()), (n, n));
 
-				match self.llt(Side::Lower) {
-					Ok(llt) => {
-						l.as_mut().copy_from(llt.L());
-						true
+				l.as_mut().copy_from(self.as_ref());
+				let mut stack = MemStack::new(scratch);
+				let factored = llt::factor::cholesky_in_place(
+					l.as_mut(),
+					LltRegularization::default(),
+					Par::Seq,
+					stack.rb_mut(),
+					Default::default(),
+				)
+				.is_ok();
+				// The factorisation leaves the strict upper triangle untouched.
+				for j in 1..n {
+					for i in 0..j {
+						l[(i, j)] = 0.0 as $t;
 					}
-					Err(_) => false,
 				}
+				factored
 			}
 
 			// ── Inverse ──────────────────────────────────────────────
 			#[inline]
 			fn inverse(&self, result: &mut Self) -> bool {
-				let n = self.nrows();
-				if n != self.ncols() {
-					return false;
-				}
-				*result = Mat::identity(n, n);
-				match self.llt(Side::Lower) {
-					Ok(llt) => {
-						llt.solve_in_place(result.as_mut());
-						true
-					}
-					Err(_) => {
-						*result = self.partial_piv_lu().inverse();
-						true
-					}
-				}
+				debug_assert_eq!(self.nrows(), self.ncols());
+				result.as_mut().copy_from(self.partial_piv_lu().inverse());
+				// LU with partial pivoting does not report singularity: a zero
+				// pivot shows up as non-finite entries in the inverse.
+				result.as_ref().is_all_finite()
 			}
 
 			// ── Cholesky Solve ───────────────────────────────────────
 			#[inline]
-			fn cholesky_solve(&self, rhs: &Self, result: &mut Self) -> bool {
-				match self.llt(Side::Lower) {
-					Ok(llt) => {
-						result.as_mut().copy_from(rhs.as_ref());
-						llt.solve_in_place(result.as_mut());
-						true
-					}
-					Err(_) => false,
+			fn cholesky_solve(
+				&self,
+				rhs: &Self,
+				result: &mut Self,
+				scratch: &mut MemBuffer,
+			) -> bool {
+				let n = self.nrows();
+				debug_assert_eq!(self.ncols(), n);
+				debug_assert_eq!(rhs.nrows(), n);
+				debug_assert_eq!((result.nrows(), result.ncols()), (n, rhs.ncols()));
+
+				let mut stack = MemStack::new(scratch);
+				let (mut l, stack) = temp_mat_zeroed::<$t, _, _>(n, n, stack.rb_mut());
+				let mut l = l.as_mat_mut();
+				l.copy_from(self.as_ref());
+				if llt::factor::cholesky_in_place(
+					l.rb_mut(),
+					LltRegularization::default(),
+					Par::Seq,
+					&mut *stack,
+					Default::default(),
+				)
+				.is_err()
+				{
+					return false;
 				}
+				result.as_mut().copy_from(rhs.as_ref());
+				llt::solve::solve_in_place(l.rb(), result.as_mut(), Par::Seq, stack);
+				true
 			}
 		}
 	};
@@ -1043,6 +1098,63 @@ macro_rules! impl_faer_decomposition_ops {
 
 impl_faer_decomposition_ops!(f32);
 impl_faer_decomposition_ops!(f64);
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  ElementWise for faer types (used by the Jacobi preconditioner)
+// ═══════════════════════════════════════════════════════════════════════════
+
+macro_rules! impl_faer_element_wise {
+	($t:ty) => {
+		impl ElementWise<$t> for Col<$t> {
+			#[inline]
+			fn ew_len(&self) -> usize {
+				self.nrows()
+			}
+
+			fn ew_copy_from_slice(&mut self, data: &[$t]) {
+				assert_eq!(data.len(), self.nrows(), "ElementWise: length mismatch");
+				self.as_mut().copy_from(ColRef::from_slice(data));
+			}
+
+			#[inline]
+			fn ew_div_assign(&mut self, other: &Self) {
+				faer::zip!(self.as_mut(), other.as_ref()).for_each(|faer::unzip!(s, o)| *s /= *o);
+			}
+
+			#[inline]
+			fn ew_clamp_min(&mut self, min: $t) {
+				faer::zip!(self.as_mut()).for_each(|faer::unzip!(s)| *s = s.max(min));
+			}
+		}
+
+		impl ElementWise<$t> for Mat<$t> {
+			#[inline]
+			fn ew_len(&self) -> usize {
+				self.nrows() * self.ncols()
+			}
+
+			fn ew_copy_from_slice(&mut self, data: &[$t]) {
+				let (m, n) = (self.nrows(), self.ncols());
+				assert_eq!(data.len(), m * n, "ElementWise: length mismatch");
+				self.as_mut()
+					.copy_from(faer::MatRef::from_column_major_slice(data, m, n));
+			}
+
+			#[inline]
+			fn ew_div_assign(&mut self, other: &Self) {
+				faer::zip!(self.as_mut(), other.as_ref()).for_each(|faer::unzip!(s, o)| *s /= *o);
+			}
+
+			#[inline]
+			fn ew_clamp_min(&mut self, min: $t) {
+				faer::zip!(self.as_mut()).for_each(|faer::unzip!(s)| *s = s.max(min));
+			}
+		}
+	};
+}
+
+impl_faer_element_wise!(f32);
+impl_faer_element_wise!(f64);
 
 // ═══════════════════════════════════════════════════════════════════════════
 //  Tests
@@ -1071,7 +1183,6 @@ mod tests {
 	fn test_colref_view_dot() {
 		let a = <Col<f64> as VectorOps<f64>>::from_slice(&[1.0, 2.0, 3.0]);
 		let b = <Col<f64> as VectorOps<f64>>::from_slice(&[4.0, 5.0, 6.0]);
-		// Use views directly — zero allocation.
 		let ar = a.as_ref();
 		let br = b.as_ref();
 		assert!((VectorView::dot(&ar, &br) - 32.0).abs() < 1e-14);
@@ -1087,7 +1198,6 @@ mod tests {
 	#[test]
 	fn test_column_view_zero_alloc() {
 		let m = <Mat<f64> as MatrixOps<f64>>::from_fn(3, 2, |i, j| (i + j * 3 + 1) as f64);
-		// column() now returns ColRef — no heap allocation.
 		let col0 = m.column(0);
 		assert!((VectorView::get(&col0, 0) - 1.0).abs() < 1e-14);
 		assert!((VectorView::get(&col0, 2) - 3.0).abs() < 1e-14);
@@ -1101,7 +1211,7 @@ mod tests {
 		let sub = m.columns(1, 2);
 		assert_eq!(MatrixView::nrows(&sub), 3);
 		assert_eq!(MatrixView::ncols(&sub), 2);
-		assert!((MatrixView::get(&sub, 0, 0) - 3.0).abs() < 1e-14); // col 1, row 0
+		assert!((MatrixView::get(&sub, 0, 0) - 3.0).abs() < 1e-14);
 	}
 
 	#[test]
@@ -1109,7 +1219,6 @@ mod tests {
 		let a = <Mat<f64> as MatrixOps<f64>>::identity(3);
 		let b = <Mat<f64> as MatrixOps<f64>>::from_fn(3, 2, |i, j| (i + j * 3 + 1) as f64);
 		let mut c = <Mat<f64> as MatrixOps<f64>>::zeros(3, 2);
-		// Pass views to gemm — zero-alloc operands.
 		c.gemm(1.0, a.as_view(), b.as_view(), 0.0);
 		assert!((MatrixView::get(&c, 0, 0) - 1.0).abs() < 1e-14);
 		assert!((MatrixView::get(&c, 2, 1) - 6.0).abs() < 1e-14);
@@ -1135,14 +1244,89 @@ mod tests {
 
 	#[test]
 	fn test_svd() {
-		let m = <Mat<f64> as MatrixOps<f64>>::identity(3);
-		let mut u = Mat::<f64>::zeros(3, 3);
+		let a = Mat::<f64>::from_fn(4, 3, |i, j| {
+			(i * 3 + j) as f64 + f64::from(u8::from(i == j))
+		});
+		let mut u = Mat::<f64>::zeros(4, 3);
 		let mut s = Col::<f64>::zeros(3);
 		let mut vt = Mat::<f64>::zeros(3, 3);
-		DecompositionOps::svd(&m, &mut u, &mut s, &mut vt);
-		for i in 0..3 {
-			assert!((VectorView::get(&s, i) - 1.0).abs() < 1e-10);
+		let mut scratch = <Mat<f64> as DecompositionOps<f64>>::create_svd_scratch(4, 3);
+		DecompositionOps::svd(&a, &mut u, &mut s, &mut vt, &mut scratch);
+		assert!(
+			s[0] >= s[1] && s[1] >= s[2],
+			"singular values not sorted: {s:?}"
+		);
+		let mut us = Mat::<f64>::zeros(4, 3);
+		us.scale_columns(&u, &s);
+		let rebuilt = MatrixOps::mat_mul(&us, &vt);
+		for i in 0..4 {
+			for j in 0..3 {
+				assert!((rebuilt[(i, j)] - a[(i, j)]).abs() < 1e-12);
+			}
 		}
+	}
+
+	#[test]
+	fn test_cholesky() {
+		let a = Mat::<f64>::from_fn(3, 3, |i, j| {
+			[[4.0, 2.0, 1.0], [2.0, 5.0, 3.0], [1.0, 3.0, 6.0]][i][j]
+		});
+		let mut l = Mat::<f64>::from_fn(3, 3, |_, _| f64::NAN);
+		let mut scratch = <Mat<f64> as DecompositionOps<f64>>::create_cholesky_scratch(3, 3);
+		assert!(DecompositionOps::cholesky(&a, &mut l, &mut scratch));
+		assert!(
+			(0..3).all(|j| (0..j).all(|i| l[(i, j)] == 0.0)),
+			"L is not lower triangular"
+		);
+		let llt = MatrixOps::mat_mul(&l, &l.transpose_to_owned());
+		for i in 0..3 {
+			for j in 0..3 {
+				assert!((llt[(i, j)] - a[(i, j)]).abs() < 1e-12);
+			}
+		}
+		let indefinite = Mat::<f64>::from_fn(2, 2, |i, j| if i == j { 1.0 } else { 2.0 });
+		let mut l = Mat::<f64>::zeros(2, 2);
+		assert!(!DecompositionOps::cholesky(
+			&indefinite,
+			&mut l,
+			&mut scratch
+		));
+	}
+
+	/// With their scratch created, the decompositions do not allocate.
+	#[test]
+	fn decompositions_do_not_allocate() {
+		let n = 6;
+		let a = Mat::<f64>::from_fn(n, n, |i, j| {
+			if i == j {
+				10.0
+			} else {
+				1.0 / (1 + i + j) as f64
+			}
+		});
+		let (mut u, mut s, mut vt) = (Mat::zeros(n, n), Col::zeros(n), Mat::zeros(n, n));
+		let (mut values, mut vectors) = (Col::zeros(n), Mat::zeros(n, n));
+		let (mut l, mut x) = (Mat::zeros(n, n), Mat::zeros(n, n));
+		let mut svd_scratch = <Mat<f64> as DecompositionOps<f64>>::create_svd_scratch(n, n);
+		let mut eigen_scratch = <Mat<f64> as DecompositionOps<f64>>::create_eigen_scratch(n);
+		let mut cholesky_scratch =
+			<Mat<f64> as DecompositionOps<f64>>::create_cholesky_scratch(n, n);
+		let info = allocation_counter::measure(|| {
+			DecompositionOps::svd(&a, &mut u, &mut s, &mut vt, &mut svd_scratch);
+			DecompositionOps::symmetric_eigen(&a, &mut values, &mut vectors, &mut eigen_scratch);
+			assert!(DecompositionOps::cholesky(
+				&a,
+				&mut l,
+				&mut cholesky_scratch
+			));
+			assert!(DecompositionOps::cholesky_solve(
+				&a,
+				&a,
+				&mut x,
+				&mut cholesky_scratch
+			));
+		});
+		assert_eq!(info.count_total, 0);
 	}
 
 	#[test]
@@ -1151,7 +1335,12 @@ mod tests {
 		let m = <Mat<f64> as MatrixOps<f64>>::from_diagonal(&diag);
 		let mut eigenvalues = Col::<f64>::zeros(3);
 		let mut eigenvectors = Mat::<f64>::zeros(3, 3);
-		DecompositionOps::symmetric_eigen(&m, &mut eigenvalues, &mut eigenvectors);
+		DecompositionOps::symmetric_eigen(
+			&m,
+			&mut eigenvalues,
+			&mut eigenvectors,
+			&mut <Mat<f64> as DecompositionOps<f64>>::create_eigen_scratch(3),
+		);
 		let mut eigs: Vec<f64> = VectorView::iter(&eigenvalues).collect();
 		eigs.sort_by(|a, b| a.partial_cmp(b).unwrap());
 		assert!((eigs[0] - 1.0).abs() < 1e-10);
@@ -1204,7 +1393,12 @@ mod tests {
 		let a = <Mat<f64> as MatrixOps<f64>>::from_fn(2, 2, |i, j| [[4.0, 2.0], [2.0, 3.0]][i][j]);
 		let b = <Mat<f64> as MatrixOps<f64>>::identity(2);
 		let mut x = <Mat<f64> as MatrixOps<f64>>::zeros(2, 2);
-		assert!(DecompositionOps::cholesky_solve(&a, &b, &mut x));
+		assert!(DecompositionOps::cholesky_solve(
+			&a,
+			&b,
+			&mut x,
+			&mut <Mat<f64> as DecompositionOps<f64>>::create_cholesky_scratch(2, 2),
+		));
 		let ax = MatrixOps::mat_mul(&a, &x);
 		for i in 0..2 {
 			for j in 0..2 {
@@ -1222,5 +1416,79 @@ mod tests {
 		let m = <M as MatrixOps<f64>>::identity(3);
 		assert_eq!(VectorView::len(&v), 5);
 		assert_eq!(MatrixView::nrows(&m), 3);
+	}
+
+	#[test]
+	fn test_element_wise_col() {
+		let mut v = <Col<f64> as VectorOps<f64>>::from_slice(&[2.0, 6.0, 12.0]);
+		let d = <Col<f64> as VectorOps<f64>>::from_slice(&[1.0, 2.0, 3.0]);
+		ElementWise::ew_div_assign(&mut v, &d);
+		assert!((v[0] - 2.0).abs() < 1e-14);
+		assert!((v[1] - 3.0).abs() < 1e-14);
+		assert!((v[2] - 4.0).abs() < 1e-14);
+		ElementWise::ew_clamp_min(&mut v, 3.5);
+		assert_eq!((v[0], v[1], v[2]), (3.5, 3.5, 4.0));
+	}
+
+	/// A 5×3 matrix has a padded column stride in faer: whole-matrix slices
+	/// are impossible, every entry-wise operation must go column by column.
+	#[test]
+	fn test_element_wise_mat_with_padded_stride() {
+		let mut m = <Mat<f64> as MatrixOps<f64>>::zeros(5, 3);
+		let data: Vec<f64> = (1..=15).map(f64::from).collect();
+		ElementWise::ew_copy_from_slice(&mut m, &data);
+		for j in 0..3 {
+			for i in 0..5 {
+				assert_eq!(MatrixView::get(&m, i, j), data[j * 5 + i]);
+			}
+		}
+		let d = <Mat<f64> as MatrixOps<f64>>::from_fn(5, 3, |_, _| 2.0);
+		ElementWise::ew_div_assign(&mut m, &d);
+		assert_eq!(MatrixView::get(&m, 4, 2), 7.5);
+
+		MatrixOps::map_mut(&mut m, |x| 2.0 * x);
+		let total = MatrixView::fold(&m, 0.0, |acc, x| acc + x);
+		assert!((total - 120.0).abs() < 1e-12);
+	}
+
+	#[test]
+	fn test_frobenius_dot_matches_definition() {
+		let a = <Mat<f64> as MatrixOps<f64>>::from_fn(7, 3, |i, j| (i as f64) - 2.0 * (j as f64));
+		let b = <Mat<f64> as MatrixOps<f64>>::from_fn(7, 3, |i, j| 0.5 * (i * j) as f64 + 1.0);
+		let mut expected = 0.0;
+		for j in 0..3 {
+			for i in 0..7 {
+				expected += a[(i, j)] * b[(i, j)];
+			}
+		}
+		assert!((MatrixView::frobenius_dot(&a, &b) - expected).abs() < 1e-12);
+	}
+
+	/// The lower triangle of this non-symmetric matrix is SPD: a
+	/// Cholesky-first inverse would silently invert a different matrix.
+	#[test]
+	fn test_inverse_of_non_symmetric_matrix() {
+		let a = <Mat<f64> as MatrixOps<f64>>::from_fn(3, 3, |i, j| match (i, j) {
+			(0, 0) | (1, 1) | (2, 2) => 4.0,
+			(0, 2) => 3.0,
+			(1, 0) => 1.0,
+			_ => 0.5,
+		});
+		let mut inv = <Mat<f64> as MatrixOps<f64>>::zeros(3, 3);
+		assert!(DecompositionOps::inverse(&a, &mut inv));
+		let prod = &a * &inv;
+		for i in 0..3 {
+			for j in 0..3 {
+				let expected = if i == j { 1.0 } else { 0.0 };
+				assert!((prod[(i, j)] - expected).abs() < 1e-12);
+			}
+		}
+	}
+
+	#[test]
+	fn test_inverse_reports_singular_matrix() {
+		let a = <Mat<f64> as MatrixOps<f64>>::from_fn(2, 2, |i, j| ((i + 1) * (j + 1)) as f64);
+		let mut inv = <Mat<f64> as MatrixOps<f64>>::zeros(2, 2);
+		assert!(!DecompositionOps::inverse(&a, &mut inv));
 	}
 }

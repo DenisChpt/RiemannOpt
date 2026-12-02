@@ -1,0 +1,138 @@
+"""Arrays crossing the boundary: memory layouts, copies, shapes and membership.
+
+Arrays of any memory layout are copied into the same Rust buffers, so they
+give bitwise identical results.
+"""
+
+from collections.abc import Callable
+
+import numpy as np
+import pytest
+
+import riemannopt as ro
+from support import Array, orthonormal, stop_after, symmetric_with_spectrum, unit_columns
+
+
+def strided(a: Array) -> Array:
+    """A view of `a` that skips every other element of a larger array."""
+    every_other = tuple(slice(None, None, 2) for _ in a.shape)
+    view = np.zeros(tuple(2 * n for n in a.shape))[every_other]
+    view[...] = a
+    return view
+
+
+def reversed_view(a: Array) -> Array:
+    """A view of `a` with negative strides."""
+    backwards = tuple(slice(None, None, -1) for _ in a.shape)
+    return np.ascontiguousarray(a[backwards])[backwards]
+
+
+LAYOUTS = pytest.mark.parametrize(
+    "layout",
+    [np.ascontiguousarray, np.asfortranarray, strided, reversed_view],
+    ids=["C", "Fortran", "strided", "reversed"],
+)
+
+
+@LAYOUTS
+def test_matrices_of_any_layout_give_identical_results(
+    layout: Callable[[Array], Array], rng: np.random.Generator
+) -> None:
+    a = rng.standard_normal((8, 5))
+    b = rng.standard_normal((8, 3))
+    x0 = orthonormal(rng, 5, 3)
+
+    def solve(a: Array, b: Array, x0: Array) -> Array:
+        problem = ro.procrustes(a, b)
+        return ro.solve(ro.LBFGS(), problem, ro.stiefel(5, 3), x0, stop_after(10)).point
+
+    reference = solve(a, b, x0)
+    np.testing.assert_array_equal(solve(layout(a), layout(b), layout(x0)), reference)
+
+
+@LAYOUTS
+def test_vectors_of_any_layout_give_identical_results(
+    layout: Callable[[Array], Array], rng: np.random.Generator
+) -> None:
+    a = symmetric_with_spectrum(rng, np.arange(1.0, 7.0))
+    b = rng.standard_normal(6)
+    x0 = unit_columns(rng.standard_normal(6))
+
+    def solve(b: Array, x0: Array) -> Array:
+        problem = ro.quadratic_cost(a, b, 0.0)
+        return ro.solve(ro.LBFGS(), problem, ro.sphere(6), x0, stop_after(10)).point
+
+    reference = solve(b, x0)
+    np.testing.assert_array_equal(solve(layout(b), layout(x0)), reference)
+
+
+def test_the_initial_point_is_not_modified(rng: np.random.Generator) -> None:
+    x0 = orthonormal(rng, 5, 2)
+    copy = x0.copy()
+    a = symmetric_with_spectrum(rng, np.arange(1.0, 6.0))
+    ro.solve(ro.LBFGS(), ro.brockett_cost(a), ro.stiefel(5, 2), x0, stop_after(10))
+    np.testing.assert_array_equal(x0, copy)
+
+
+@pytest.mark.parametrize(
+    ("manifold", "point", "message"),
+    [
+        (
+            ro.sphere(6),
+            np.ones(5),
+            r"shape \(5,\), but the points of sphere\(6\) have shape \(6,\)",
+        ),
+        (ro.sphere(6), np.ones((6, 1)), r"shape \(6, 1\), but the points of sphere\(6\)"),
+        (ro.stiefel(4, 2), np.ones(8), r"shape \(8,\), but the points of stiefel\(4, 2\)"),
+        (ro.stiefel(4, 2), np.ones((2, 4)), r"shape \(2, 4\), but the points of stiefel\(4, 2\)"),
+        (ro.stiefel(4, 2), np.ones((4, 2, 1)), r"shape \[4, 2, 1\], but the points of stiefel"),
+        (ro.euclidean(1), np.array(1.0), r"shape \[\], but the points of euclidean\(1\)"),
+    ],
+    ids=["length", "column", "flat", "transposed", "3-D", "0-D"],
+)
+def test_the_initial_point_must_have_the_shape_of_the_points(
+    manifold: ro.Manifold, point: Array, message: str
+) -> None:
+    with pytest.raises(ValueError, match=f"initial_point has {message}"):
+        ro.solve(ro.LBFGS(), ro.rosenbrock(), manifold, point, stop_after(0))
+
+
+@pytest.mark.parametrize(
+    ("manifold", "point", "name"),
+    [
+        (ro.sphere(3), np.array([1.0, 1.0, 0.0]), "Sphere"),
+        (ro.stiefel(3, 2), np.ones((3, 2)), "Stiefel"),
+        (ro.grassmann(3, 2), 2 * np.eye(3)[:, :2], "Grassmann"),
+        (ro.oblique(3, 2), np.array([[1.0, 1.0], [0.0, 1.0], [0.0, 0.0]]), "Oblique"),
+        (ro.spd(2), np.array([[1.0, 0.0], [0.0, -1.0]]), "SPD"),
+        (ro.spd(2), np.array([[2.0, 1.0], [0.0, 2.0]]), "SPD"),
+        (ro.hyperbolic(2), np.array([1.0, 0.0]), "Hyperbolic"),
+        (ro.hyperbolic(2, curvature=-4.0), np.array([0.6, 0.0]), "Hyperbolic"),
+    ],
+    ids=[
+        "sphere",
+        "stiefel",
+        "grassmann",
+        "oblique",
+        "spd-indefinite",
+        "spd-not-symmetric",
+        "hyperbolic",
+        "hyperbolic-curvature",
+    ],
+)
+def test_the_initial_point_must_lie_on_the_manifold(
+    manifold: ro.Manifold, point: Array, name: str
+) -> None:
+    problem = ro.rosenbrock() if point.ndim == 1 else ro.brockett_cost(np.eye(point.shape[0]))
+    with pytest.raises(ValueError, match=f"the point does not lie on the {name} manifold"):
+        ro.solve(ro.LBFGS(), problem, manifold, point, stop_after(0))
+
+
+def test_membership_is_checked_up_to_the_square_root_of_epsilon() -> None:
+    # √ε ≈ 1.5e-8: above the rounding of any construction of a point, below
+    # a modelling error.
+    point = np.array([0.6, 0.8, 0.0])
+    problem = ro.rayleigh_quotient(np.eye(3))
+    ro.solve(ro.LBFGS(), problem, ro.sphere(3), (1 + 1e-10) * point, stop_after(0))
+    with pytest.raises(ValueError, match="does not lie on the Sphere manifold"):
+        ro.solve(ro.LBFGS(), problem, ro.sphere(3), (1 + 1e-6) * point, stop_after(0))

@@ -1,29 +1,37 @@
+//! Python bindings of `RiemannOpt`.
+//!
+//! Every argument is validated when it crosses the boundary and raises
+//! `ValueError` if invalid; `solve` then releases the GIL for the whole
+//! optimisation, which runs in Rust (cost functions recorded with an
+//! `AdSession` included).
+
 use pyo3::prelude::*;
 
 mod autodiff;
 mod convert;
 mod dispatch;
 mod manifold;
+mod preconditioner;
 mod problem;
 mod result;
 mod solver;
 mod stopping;
 
-/// Force all internal linear algebra to run on a single thread.
+/// Runs every linear algebra kernel on the calling thread.
 #[pyfunction]
 fn disable_parallelism() {
-	riemannopt_core::linalg::parallel_policy::Policy::disable_parallelism();
+	riemannopt_core::linalg::parallel_policy::disable_parallelism();
 }
 
-/// Re-enable adaptive multi-threading (the default).
+/// Lets large linear algebra kernels run in parallel (the default).
 #[pyfunction]
 fn enable_parallelism() {
-	riemannopt_core::linalg::parallel_policy::Policy::enable_parallelism();
+	riemannopt_core::linalg::parallel_policy::enable_parallelism();
 }
 
 #[pymodule]
-fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
-	riemannopt_core::linalg::parallel_policy::Policy::init_with_calibration();
+#[pyo3(name = "_native")]
+fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 	m.add_function(wrap_pyfunction!(disable_parallelism, m)?)?;
 	m.add_function(wrap_pyfunction!(enable_parallelism, m)?)?;
 	// Manifold
@@ -57,6 +65,9 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 	m.add_function(wrap_pyfunction!(problem::rosenbrock, m)?)?;
 	m.add_function(wrap_pyfunction!(problem::brockett_cost, m)?)?;
 	m.add_function(wrap_pyfunction!(problem::procrustes, m)?)?;
+
+	// Preconditioner
+	m.add_class::<preconditioner::PyPreconditioner>()?;
 
 	// Result + Stopping
 	m.add_class::<result::PySolverResult>()?;

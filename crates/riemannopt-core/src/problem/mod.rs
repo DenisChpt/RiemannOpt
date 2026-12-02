@@ -13,7 +13,9 @@
 //! 5. **Shared workspace** — intermediate buffers live in `Problem::Workspace`,
 //!    allocated once by the solver and reused every iteration.
 
+pub mod check;
 pub mod euclidean;
+pub mod finite_difference;
 pub mod fixed_rank;
 pub mod grassmann;
 pub mod hyperbolic;
@@ -41,20 +43,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub trait Problem<T: Scalar, M: Manifold<T>>: Debug {
 	/// Opaque workspace for intermediate computations.
 	/// Use `()` if none needed.
-	type Workspace: Default + Send + Sync;
+	type Workspace: Send + Sync;
 
 	/// Allocates a workspace sized for the given prototype point.
 	///
 	/// Called once by the solver before the optimization loop.
-	#[inline]
-	fn create_workspace(&self, _manifold: &M, _proto_point: &M::Point) -> Self::Workspace {
-		Self::Workspace::default()
-	}
+	fn create_workspace(&self, manifold: &M, proto_point: &M::Point) -> Self::Workspace;
 
 	/// Evaluates the objective function f(x). **Zero allocation** when
 	/// workspaces are properly sized.
 	fn cost(&self, point: &M::Point, ws: &mut Self::Workspace, manifold_ws: &mut M::Workspace)
-		-> T;
+	-> T;
 
 	/// Computes the Riemannian gradient grad f(x) ∈ T_x ℳ in-place.
 	fn riemannian_gradient(
@@ -83,24 +82,20 @@ pub trait Problem<T: Scalar, M: Manifold<T>>: Debug {
 		c
 	}
 
-	/// Computes the Riemannian Hessian-vector product Hess f(x)[ξ] in-place.
+	/// Computes the Riemannian Hessian-vector product Hess f(x)\[ξ\] in place.
 	///
-	/// Required only by second-order solvers.
-	/// Default panics at runtime.
-	#[inline]
+	/// Used by the second-order solvers and the Hessian-based
+	/// preconditioners. Problems without a convenient closed form can use
+	/// [`FiniteDifferenceHessian`](finite_difference::FiniteDifferenceHessian).
 	fn riemannian_hessian_vector_product(
 		&self,
-		_manifold: &M,
-		_point: &M::Point,
-		_vector: &M::TangentVector,
-		_result: &mut M::TangentVector,
-		_ws: &mut Self::Workspace,
-		_manifold_ws: &mut M::Workspace,
-	) {
-		unimplemented!(
-			"Hessian-vector product not implemented. Override for second-order solvers."
-		);
-	}
+		manifold: &M,
+		point: &M::Point,
+		vector: &M::TangentVector,
+		result: &mut M::TangentVector,
+		ws: &mut Self::Workspace,
+		manifold_ws: &mut M::Workspace,
+	);
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -110,14 +105,19 @@ pub trait Problem<T: Scalar, M: Manifold<T>>: Debug {
 /// Transparent wrapper that counts cost, gradient, and Hessian evaluations.
 #[derive(Debug)]
 pub struct CountingProblem<P> {
+	/// The wrapped problem.
 	pub inner: P,
+	/// Number of cost evaluations, including those made with a gradient.
 	pub cost_count: AtomicUsize,
+	/// Number of gradient evaluations.
 	pub gradient_count: AtomicUsize,
+	/// Number of Hessian-vector products.
 	pub hessian_count: AtomicUsize,
 }
 
 impl<P> CountingProblem<P> {
-	pub fn new(inner: P) -> Self {
+	/// Wraps `inner`, with all counts at 0.
+	pub const fn new(inner: P) -> Self {
 		Self {
 			inner,
 			cost_count: AtomicUsize::new(0),
@@ -126,12 +126,14 @@ impl<P> CountingProblem<P> {
 		}
 	}
 
+	/// Sets all counts to 0.
 	pub fn reset_counts(&self) {
 		self.cost_count.store(0, Ordering::Relaxed);
 		self.gradient_count.store(0, Ordering::Relaxed);
 		self.hessian_count.store(0, Ordering::Relaxed);
 	}
 
+	/// The counts (costs, gradients, Hessian-vector products).
 	pub fn counts(&self) -> (usize, usize, usize) {
 		(
 			self.cost_count.load(Ordering::Relaxed),
@@ -226,14 +228,18 @@ use std::marker::PhantomData;
 /// Quadratic cost f(x) = ½ xᵀAx + bᵀx + c.
 #[derive(Debug, Clone)]
 pub struct QuadraticCost<T: Scalar, B: LinAlgBackend<T>> {
+	/// The symmetric matrix A.
 	pub a: B::Matrix,
+	/// The linear term b.
 	pub b: B::Vector,
+	/// The constant c.
 	pub c: T,
 	_phantom: PhantomData<B>,
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> QuadraticCost<T, B> {
-	pub fn new(a: B::Matrix, b: B::Vector, c: T) -> Self {
+	/// Creates the cost for a symmetric `a`: the gradient Ax + b assumes it.
+	pub const fn new(a: B::Matrix, b: B::Vector, c: T) -> Self {
 		Self {
 			a,
 			b,
@@ -253,20 +259,6 @@ pub struct QuadraticWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	pub ehvp: B::Vector,
 	_phantom: PhantomData<T>,
 }
-
-impl<T: Scalar, B: LinAlgBackend<T>> Default for QuadraticWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			ax: <B::Vector as VectorOps<T>>::zeros(0),
-			egrad: <B::Vector as VectorOps<T>>::zeros(0),
-			ehvp: <B::Vector as VectorOps<T>>::zeros(0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for QuadraticWorkspace<T, B> where B::Vector: Send {}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for QuadraticWorkspace<T, B> where B::Vector: Sync {}
 
 impl<T, B, M> Problem<T, M> for QuadraticCost<T, B>
 where
@@ -359,58 +351,6 @@ where
 			result,
 			manifold_ws,
 		);
-	}
-}
-
-// ════════════════════════════════════════════════════════════════════════════
-//  Derivative checker
-// ════════════════════════════════════════════════════════════════════════════
-
-/// Validates gradient implementations against finite differences on the manifold.
-pub struct DerivativeChecker;
-
-impl DerivativeChecker {
-	/// Checks the directional derivative along a random tangent vector.
-	///
-	/// Returns `(passes, relative_error)`.
-	pub fn check_gradient<T, M, P>(problem: &P, manifold: &M, point: &M::Point, tol: T) -> (bool, T)
-	where
-		T: Scalar + num_traits::Float,
-		M: Manifold<T>,
-		M::TangentVector: VectorOps<T>,
-		P: Problem<T, M>,
-	{
-		let h = T::FD_CENTRAL_STEP;
-
-		let mut grad = manifold.allocate_tangent();
-		let mut ws = problem.create_workspace(manifold, point);
-		let mut mws = manifold.create_workspace(point);
-		problem.riemannian_gradient(manifold, point, &mut grad, &mut ws, &mut mws);
-
-		let mut xi = manifold.allocate_tangent();
-		manifold.random_tangent(point, &mut xi);
-
-		// Analytical: ⟨grad f, ξ⟩
-		let analytical = manifold.inner_product(point, &grad, &xi, &mut mws);
-
-		// Numerical: (f(R(hξ)) − f(R(−hξ))) / 2h
-		let mut point_plus = manifold.allocate_point();
-		let mut point_minus = manifold.allocate_point();
-
-		manifold.scale_tangent(h, &mut xi);
-		manifold.retract(point, &xi, &mut point_plus, &mut mws);
-
-		manifold.scale_tangent(-T::one(), &mut xi);
-		manifold.retract(point, &xi, &mut point_minus, &mut mws);
-
-		let f_plus = problem.cost(&point_plus, &mut ws, &mut mws);
-		let f_minus = problem.cost(&point_minus, &mut ws, &mut mws);
-		let numerical = (f_plus - f_minus) / (h + h);
-
-		let denom = T::one().max(analytical.abs().max(numerical.abs()));
-		let error = (analytical - numerical).abs() / denom;
-
-		(error < tol, error)
 	}
 }
 

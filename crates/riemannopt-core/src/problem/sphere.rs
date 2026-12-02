@@ -2,14 +2,15 @@
 //!
 //! # Problems
 //!
-//! - [`RayleighQuotient`] — Dominant eigenvector (min/max eigenvalue)
-//! - [`MaxCutSphere`] — Max-Cut SDP relaxation (Burer-Monteiro, rank-1)
-//! - [`SphericalKMeans`] — Spherical K-Means clustering
+//! - [`RayleighQuotient`]: extreme eigenpairs of a symmetric matrix.
+//! - [`MaxCutSphere`]: spectral relaxation of Max-Cut.
+//! - [`SphericalKMeans`]: centroid (mean direction) of one spherical k-means
+//!   cluster.
 
 use std::marker::PhantomData;
 
 use crate::{
-	linalg::{LinAlgBackend, MatrixOps, MatrixView, VectorOps, VectorView},
+	linalg::{LinAlgBackend, MatrixOps, MatrixView, RealScalar, VectorOps, VectorView},
 	manifold::Manifold,
 	problem::Problem,
 	types::Scalar,
@@ -19,13 +20,20 @@ use crate::{
 //  Rayleigh Quotient
 // ════════════════════════════════════════════════════════════════════════════
 
+/// Rayleigh quotient f(x) = xᵀAx on the sphere, for a symmetric A.
+///
+/// grad f(x) = 2 P_x(Ax), and the minimum λ_min(A) is attained at the
+/// corresponding unit eigenvectors.
 #[derive(Debug, Clone)]
 pub struct RayleighQuotient<T: Scalar, B: LinAlgBackend<T>> {
+	/// The symmetric matrix A (only symmetric matrices give the stated
+	/// gradient).
 	pub a: B::Matrix,
 	_phantom: PhantomData<B>,
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> RayleighQuotient<T, B> {
+	/// Creates the problem for a symmetric matrix `a`.
 	pub fn new(a: B::Matrix) -> Self {
 		debug_assert_eq!(a.nrows(), a.ncols(), "A must be square");
 		Self {
@@ -35,24 +43,12 @@ impl<T: Scalar, B: LinAlgBackend<T>> RayleighQuotient<T, B> {
 	}
 }
 
+/// Workspace of [`RayleighQuotient`] and [`MaxCutSphere`].
 pub struct RayleighWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	ax: B::Vector,
 	axi: B::Vector,
 	_phantom: PhantomData<T>,
 }
-
-impl<T: Scalar, B: LinAlgBackend<T>> Default for RayleighWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			ax: B::Vector::zeros(0),
-			axi: B::Vector::zeros(0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for RayleighWorkspace<T, B> where B::Vector: Send {}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for RayleighWorkspace<T, B> where B::Vector: Sync {}
 
 impl<T, B, M> Problem<T, M> for RayleighQuotient<T, B>
 where
@@ -140,25 +136,42 @@ where
 //  Max-Cut (Burer-Monteiro, rank-1 relaxation)
 // ════════════════════════════════════════════════════════════════════════════
 
+/// Spectral relaxation of Max-Cut on a graph with Laplacian L.
+///
+/// The cut of a partition encoded by s ∈ {±1}ⁿ is ¼ sᵀLs. Relaxing s to the
+/// sphere of radius √n and minimising the negated cut gives
+///
+/// ```text
+/// min_{‖x‖ = 1}  f(x) = −(n/4) xᵀLx,
+/// ```
+///
+/// whose minimisers are the eigenvectors of λ_max(L): −f* = n λ_max(L)/4 is
+/// an upper bound on the maximum cut, and sign(x) a rounded partition.
 #[derive(Debug, Clone)]
 pub struct MaxCutSphere<T: Scalar, B: LinAlgBackend<T>> {
 	inner: RayleighQuotient<T, B>,
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> MaxCutSphere<T, B> {
+	/// Creates the problem from the graph Laplacian.
 	pub fn from_laplacian(laplacian: B::Matrix) -> Self {
+		let n = laplacian.nrows();
+		let mut a = laplacian;
+		a.scale_mut(-<T as RealScalar>::from_usize(n) / <T as Scalar>::from_f64(4.0));
 		Self {
-			inner: RayleighQuotient::new(laplacian),
+			inner: RayleighQuotient::new(a),
 		}
 	}
 
-	pub fn from_adjacency(w: B::Matrix) -> Self {
+	/// Creates the problem from a symmetric weighted adjacency matrix W,
+	/// using the Laplacian L = Diag(W·1) − W.
+	pub fn from_adjacency(w: &B::Matrix) -> Self {
 		let n = w.nrows();
 		debug_assert_eq!(n, w.ncols(), "Adjacency matrix must be square");
 		let ones = B::Vector::from_fn(n, |_| T::one());
 		let degree = w.mat_vec(&ones);
 		let mut laplacian = B::Matrix::from_diagonal(&degree);
-		laplacian.sub_assign(&w);
+		laplacian.sub_assign(w);
 		Self::from_laplacian(laplacian)
 	}
 }
@@ -250,29 +263,20 @@ where
 //  Spherical K-Means
 // ════════════════════════════════════════════════════════════════════════════
 
+/// Workspace for [`SphericalKMeans`].
 pub struct SphericalKMeansWorkspace<T: Scalar, B: LinAlgBackend<T>> {
 	egrad: B::Vector,
+	/// The Euclidean Hessian of a linear cost: always zero.
+	zero: B::Vector,
 	_phantom: PhantomData<T>,
 }
 
-impl<T: Scalar, B: LinAlgBackend<T>> Default for SphericalKMeansWorkspace<T, B> {
-	fn default() -> Self {
-		Self {
-			egrad: B::Vector::zeros(0),
-			_phantom: PhantomData,
-		}
-	}
-}
-
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Send for SphericalKMeansWorkspace<T, B> where
-	B::Vector: Send
-{
-}
-unsafe impl<T: Scalar, B: LinAlgBackend<T>> Sync for SphericalKMeansWorkspace<T, B> where
-	B::Vector: Sync
-{
-}
-
+/// Centroid update of one spherical k-means cluster (mean direction).
+///
+/// For unit data points xᵢ, maximising the cosine similarity Σᵢ ⟨xᵢ, c⟩
+/// over unit c gives f(c) = −⟨s, c⟩ with s = Σᵢ xᵢ, minimised by
+/// c* = s/‖s‖ with f* = −‖s‖. Although linear in ℝⁿ, f has a non-zero
+/// Riemannian Hessian: Hess f(c)\[ξ\] = ⟨s, c⟩ ξ.
 #[derive(Debug, Clone)]
 pub struct SphericalKMeans<T: Scalar, B: LinAlgBackend<T>> {
 	data_sum: B::Vector,
@@ -280,20 +284,20 @@ pub struct SphericalKMeans<T: Scalar, B: LinAlgBackend<T>> {
 }
 
 impl<T: Scalar, B: LinAlgBackend<T>> SphericalKMeans<T, B> {
+	/// Creates the problem from the cluster's points, stored as the rows of
+	/// `data`.
 	pub fn new(data: &B::Matrix) -> Self {
-		let n = data.ncols();
-		let m = data.nrows();
-		let ones = B::Vector::from_fn(m, |_| T::one());
-		let dt = data.transpose_to_owned();
-		let data_sum = dt.mat_vec(&ones);
-		debug_assert_eq!(VectorView::len(&data_sum), n);
+		let ones = B::Vector::from_fn(data.nrows(), |_| T::one());
+		let mut data_sum = B::Vector::zeros(data.ncols());
+		data.mat_t_vec_axpy(T::one(), &ones, T::zero(), &mut data_sum);
 		Self {
 			data_sum,
 			_phantom: PhantomData,
 		}
 	}
 
-	pub fn from_data_sum(data_sum: B::Vector) -> Self {
+	/// Creates the problem from the sum s of the cluster's points.
+	pub const fn from_data_sum(data_sum: B::Vector) -> Self {
 		Self {
 			data_sum,
 			_phantom: PhantomData,
@@ -310,8 +314,10 @@ where
 	type Workspace = SphericalKMeansWorkspace<T, B>;
 
 	fn create_workspace(&self, _manifold: &M, proto_point: &M::Point) -> Self::Workspace {
+		let n = VectorView::len(proto_point);
 		SphericalKMeansWorkspace {
-			egrad: B::Vector::zeros(VectorView::len(proto_point)),
+			egrad: B::Vector::zeros(n),
+			zero: B::Vector::zeros(n),
 			_phantom: PhantomData,
 		}
 	}
@@ -353,5 +359,26 @@ where
 		ws.egrad.scale_mut(-T::one());
 		manifold.euclidean_to_riemannian_gradient(point, &ws.egrad, gradient, manifold_ws);
 		cost
+	}
+
+	fn riemannian_hessian_vector_product(
+		&self,
+		manifold: &M,
+		point: &M::Point,
+		vector: &M::TangentVector,
+		result: &mut M::TangentVector,
+		ws: &mut Self::Workspace,
+		manifold_ws: &mut M::Workspace,
+	) {
+		ws.egrad.copy_from(&self.data_sum);
+		ws.egrad.scale_mut(-T::one());
+		manifold.euclidean_to_riemannian_hessian(
+			point,
+			&ws.egrad,
+			&ws.zero,
+			vector,
+			result,
+			manifold_ws,
+		);
 	}
 }
