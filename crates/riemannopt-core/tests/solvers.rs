@@ -717,6 +717,57 @@ fn conjugate_gradient_is_invariant_under_constant_preconditioning() {
 	}
 }
 
+/// Every β is a ratio of inner products of the same degree in f, so CG
+/// must not see a scaling of the cost: with f/2⁴⁰, every quantity of the
+/// run is the original one times a power of two, rounded alike, and the
+/// iterates must be the same. An absolute breakdown test on the
+/// denominators, |den| ≤ ε, fails this: it reset β to 0 as soon as they
+/// fell below 2.2 × 10⁻¹⁶, which near a minimiser they all do.
+#[test]
+fn conjugate_gradient_is_invariant_under_scaling_of_the_cost() {
+	use riemannopt_core::solver::conjugate_gradient::ConjugateGradientMethod as Method;
+	let (problem, _, _) = badly_scaled_quadratic();
+	let scale = 2f64.powi(-40);
+	let scaled_problem = QuadraticCost::<f64, B>::new(
+		Mat64::from_fn(8, 8, |i, j| scale * problem.a[(i, j)]),
+		Vec64::from_fn(8, |i| scale * problem.b[i]),
+		0.0,
+	);
+	let manifold = Euclidean::<f64, B>::new(8);
+	// No gradient tolerance: it is absolute, and would stop the scaled run
+	// earlier.
+	let stop = StoppingCriterion {
+		gradient_tolerance: None,
+		..stopping(20, 0.0)
+	};
+	for method in [
+		Method::FletcherReeves,
+		Method::PolakRibiere,
+		Method::HestenesStiefel,
+		Method::DaiYuan,
+		Method::HagerZhang,
+		Method::LiuStorey,
+	] {
+		let config = CGConfig::new().with_method(method);
+		let plain = solve(
+			&mut ConjugateGradient::new(config.clone()),
+			&problem,
+			&manifold,
+			&Vec64::zeros(8),
+			&stop,
+		);
+		let scaled = solve(
+			&mut ConjugateGradient::new(config),
+			&scaled_problem,
+			&manifold,
+			&Vec64::zeros(8),
+			&stop,
+		);
+		assert_eq!(plain.iterations, 20, "{method:?}");
+		assert_eq!(scaled.point, plain.point, "{method:?} on f/2⁴⁰");
+	}
+}
+
 /// Fletcher–Reeves and Dai–Yuan have ‖g‖² for numerator: once the steps
 /// become short, β stays close to 1 and repeats a poor direction, unless CG
 /// restarts when successive gradients are far from orthogonal (Powell 1977);

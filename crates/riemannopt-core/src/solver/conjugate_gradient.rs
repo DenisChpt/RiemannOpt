@@ -220,13 +220,13 @@ impl<T: Scalar> ConjugateGradient<T> {
 		t: &BetaTerms<'_, M::TangentVector, T>,
 		man_ws: &mut M::Workspace,
 	) -> T {
-		let tiny = T::epsilon();
+		// The denominators are inner products of the size of ‖g‖²: positive
+		// under the Wolfe conditions, and tiny near a minimiser. Only a
+		// quotient that is not a number (0/0, ∞/∞) marks a breakdown, and
+		// restarts the direction along −P⁻¹g.
 		let ratio = |num: T, den: T| {
-			if Float::abs(den) > tiny {
-				num / den
-			} else {
-				T::zero()
-			}
+			let q = num / den;
+			if Float::is_finite(q) { q } else { T::zero() }
 		};
 		let beta = match self.config.method {
 			ConjugateGradientMethod::FletcherReeves => ratio(t.g_dot_z, t.prev_g_dot_z),
@@ -254,14 +254,10 @@ impl<T: Scalar> ConjugateGradient<T> {
 				// β = ⟨y, z⟩/⟨d, y⟩ − 2 ⟨y, P⁻¹y⟩ ⟨d, g⟩/⟨d, y⟩² (Hager & Zhang,
 				// 2005; preconditioned as in Hager & Zhang, 2013).
 				let dy = manifold.inner_product(point, t.d_prev, t.y, man_ws);
-				if Float::abs(dy) <= tiny {
-					T::zero()
-				} else {
-					let zy = manifold.inner_product(point, t.z, t.y, man_ws);
-					let dg = manifold.inner_product(point, t.d_prev, t.g, man_ws);
-					let beta = (zy - <T as Scalar>::from_f64(2.0) * t.y_dot_py * dg / dy) / dy;
-					beta.max(t.hager_zhang_bound)
-				}
+				let zy = manifold.inner_product(point, t.z, t.y, man_ws);
+				let dg = manifold.inner_product(point, t.d_prev, t.g, man_ws);
+				let two = <T as Scalar>::from_f64(2.0);
+				ratio(zy - two * t.y_dot_py * ratio(dg, dy), dy).max(t.hager_zhang_bound)
 			}
 			ConjugateGradientMethod::LiuStorey => ratio(
 				manifold.inner_product(point, t.z, t.y, man_ws),
