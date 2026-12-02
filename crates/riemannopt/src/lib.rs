@@ -39,9 +39,7 @@ pub mod prelude {
 
 	// Autodiff (optional)
 	#[cfg(feature = "autodiff")]
-	pub use riemannopt_autodiff::{
-		AdSession, AutoDiffMatProblem, AutoDiffProblem, MVar, SVar, VVar,
-	};
+	pub use riemannopt_autodiff::{AdSession, AutoDiffProblem, Function, MVar, SVar, VVar};
 }
 
 /// The examples of the workspace README, run as doctests.

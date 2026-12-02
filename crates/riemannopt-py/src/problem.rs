@@ -6,7 +6,7 @@ use std::fmt;
 use numpy::{AllowTypeChange, PyArrayLike1, PyArrayLike2};
 use pyo3::PyClass;
 use pyo3::prelude::*;
-use riemannopt_autodiff::{AdSession, AutoDiffMatProblem, AutoDiffProblem, MVar, SVar, VVar};
+use riemannopt_autodiff::{AdSession, AutoDiffProblem, MVar, SVar, VVar};
 use riemannopt_core::linalg::VectorView;
 use riemannopt_core::problem::QuadraticCost;
 use riemannopt_core::problem::euclidean::Rosenbrock;
@@ -23,14 +23,14 @@ type VecClosure = Box<dyn Fn(&mut AdSession<f64, B>, VVar) -> SVar + Send + Sync
 type MatClosure = Box<dyn Fn(&mut AdSession<f64, B>, MVar) -> SVar + Send + Sync>;
 
 pub(crate) enum DynVecProblem {
-	AutoDiff(AutoDiffProblem<f64, B, VecClosure>),
+	AutoDiff(AutoDiffProblem<f64, B, VVar, VecClosure>),
 	Rayleigh(RayleighQuotient<f64, B>),
 	Quadratic(QuadraticCost<f64, B>),
 	Rosenbrock(Rosenbrock<f64, B>),
 }
 
 pub(crate) enum DynMatProblem {
-	AutoDiff(AutoDiffMatProblem<f64, B, MatClosure>),
+	AutoDiff(AutoDiffProblem<f64, B, MVar, MatClosure>),
 	Brockett(BrockettCost<f64, B>),
 	Procrustes(OrthogonalProcrustes<f64, B>),
 }
@@ -116,7 +116,7 @@ impl PyProblem {
 		let domain = Domain::Exact(graph.input_shape());
 		let closure: MatClosure = Box::new(move |session, x| graph.replay_matrix(session, x));
 		Self {
-			inner: DynProblem::Mat(DynMatProblem::AutoDiff(AutoDiffMatProblem::new(closure))),
+			inner: DynProblem::Mat(DynMatProblem::AutoDiff(AutoDiffProblem::new(closure))),
 			domain,
 			description,
 		}

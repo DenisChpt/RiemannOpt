@@ -1,637 +1,590 @@
-//! Autodiff session — owns pool, tape, and gradient pool.
-//!
-//! The session is the user-facing entry point.  It provides methods to
-//! create input variables, build a computation graph (eagerly computing
-//! forward values), and run the reverse-mode backward pass.
-//!
-//! # Lifecycle
-//!
-//! 1. `session.reset()` — resets cursors and clears tape (no dealloc).
-//! 2. `session.input_vector(data)` — copies data into pool, returns `VVar`.
-//! 3. Graph-building methods (`add_v`, `dot`, `mat_vec`, …) — compute
-//!    values eagerly into pool slots and record their operations on the tape.
-//! 4. `session.backward(loss)` — seeds the gradient and traverses the
-//!    tape in reverse, accumulating VJPs in the gradient pool.
-//! 5. `session.gradient_vector(var)` — reads the accumulated gradient.
+//! Recording sessions.
 
 use riemannopt_core::linalg::{
 	LinAlgBackend, MatrixOps, MatrixView, RealScalar, VectorOps, VectorView,
 };
 
-use crate::backward;
-use crate::pool::BufferPool;
-use crate::tape::{Op, Tape};
-use crate::var::{MVar, SVar, VVar};
+use crate::backward::backward_pass;
+use crate::forward::forward;
+use crate::operation::{Binary, Elementwise, Operation, ShapeError};
+use crate::pool::Pool;
+use crate::tape::{Activity, Instruction};
+use crate::var::{Broadcast, Kind, MVar, SVar, Shape, VVar, Var, Variable};
 
-/// Autodiff computation session.
+/// Records operations on scalars, vectors and matrices, then evaluates and
+/// differentiates them.
 ///
-/// Holds the value pool (forward), the gradient pool (backward), and the
-/// flat instruction tape.
+/// Each operation appends an instruction to the session and returns a
+/// variable for its result, whose shape is checked and known at once; the
+/// values are computed on demand, when one is read or when an output is
+/// differentiated. The values and adjoints live in arenas that
+/// [`reset`](Self::reset) rewinds without freeing: recording and
+/// differentiating the same operations again allocates nothing.
+///
+/// A session evaluates what it records. To evaluate a cost many times, a
+/// [`Function`](crate::Function) records it once and replays it.
+///
+/// # Panics
+///
+/// The typed methods panic if the shapes of their operands are
+/// incompatible, with the message of the [`ShapeError`];
+/// [`apply`](Self::apply) returns it instead. A variable belongs to the
+/// session that created it, since its last reset: any method panics on a
+/// variable whose index is out of the range of this session.
 pub struct AdSession<T: RealScalar, B: LinAlgBackend<T>> {
-	pub(crate) pool: BufferPool<T, B>,
-	pub(crate) tape: Tape,
-	pub(crate) grad: BufferPool<T, B>,
-	input_vector_count: u32,
-	input_matrix_count: u32,
-}
-
-impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
-	/// Creates a new, empty session.
-	pub const fn new() -> Self {
-		Self {
-			pool: BufferPool::new(),
-			tape: Tape::new(),
-			grad: BufferPool::new(),
-			input_vector_count: 0,
-			input_matrix_count: 0,
-		}
-	}
-
-	/// Resets the session for a new forward pass.
-	///
-	/// Cursors are set to zero and the tape is cleared.  No memory is
-	/// freed — all buffers are recycled.
-	#[inline]
-	pub fn reset(&mut self) {
-		self.pool.reset();
-		self.grad.reset();
-		self.tape.clear();
-		self.input_vector_count = 0;
-		self.input_matrix_count = 0;
-	}
-
-	// ═══════════════════════════════════════════════════════════════════
-	//  Input creation
-	// ═══════════════════════════════════════════════════════════════════
-
-	/// Registers a vector as an input variable.
-	///
-	/// The data is copied into the pool.  Inputs are always the first
-	/// slots (indices `0..input_vector_count`), which makes gradient
-	/// extraction trivial.
-	#[inline]
-	pub fn input_vector(&mut self, data: &B::Vector) -> VVar {
-		let idx = self.pool.alloc_vector(data.len());
-		self.pool.vector_mut(VVar(idx)).copy_from(data);
-		self.input_vector_count += 1;
-		VVar(idx)
-	}
-
-	/// Registers a matrix as an input variable.
-	#[inline]
-	pub fn input_matrix(&mut self, data: &B::Matrix) -> MVar {
-		let idx = self.pool.alloc_matrix(data.nrows(), data.ncols());
-		self.pool.matrix_mut(MVar(idx)).copy_from(data);
-		self.input_matrix_count += 1;
-		MVar(idx)
-	}
-
-	/// Creates a constant scalar (not differentiated).
-	#[inline]
-	pub fn constant_scalar(&mut self, val: T) -> SVar {
-		SVar(self.pool.alloc_scalar_with(val))
-	}
-
-	/// Creates a constant vector (not differentiated).
-	#[inline]
-	pub fn constant_vector(&mut self, data: &B::Vector) -> VVar {
-		let idx = self.pool.alloc_vector(data.len());
-		self.pool.vector_mut(VVar(idx)).copy_from(data);
-		VVar(idx)
-	}
-
-	/// Creates a constant matrix (not differentiated).
-	#[inline]
-	pub fn constant_matrix(&mut self, data: &B::Matrix) -> MVar {
-		let idx = self.pool.alloc_matrix(data.nrows(), data.ncols());
-		self.pool.matrix_mut(MVar(idx)).copy_from(data);
-		MVar(idx)
-	}
-
-	// ═══════════════════════════════════════════════════════════════════
-	//  Scalar operations
-	// ═══════════════════════════════════════════════════════════════════
-
-	/// a + b
-	#[inline]
-	pub fn add_s(&mut self, a: SVar, b: SVar) -> SVar {
-		let val = self.pool.scalar(a) + self.pool.scalar(b);
-		let out = self.pool.alloc_scalar_with(val);
-		self.tape.push(Op::AddS {
-			a: a.0,
-			b: b.0,
-			out,
-		});
-		SVar(out)
-	}
-
-	/// a − b
-	#[inline]
-	pub fn sub_s(&mut self, a: SVar, b: SVar) -> SVar {
-		let val = self.pool.scalar(a) - self.pool.scalar(b);
-		let out = self.pool.alloc_scalar_with(val);
-		self.tape.push(Op::SubS {
-			a: a.0,
-			b: b.0,
-			out,
-		});
-		SVar(out)
-	}
-
-	/// a · b
-	#[inline]
-	pub fn mul_s(&mut self, a: SVar, b: SVar) -> SVar {
-		let val = self.pool.scalar(a) * self.pool.scalar(b);
-		let out = self.pool.alloc_scalar_with(val);
-		self.tape.push(Op::MulS {
-			a: a.0,
-			b: b.0,
-			out,
-		});
-		SVar(out)
-	}
-
-	/// a / b
-	#[inline]
-	pub fn div_s(&mut self, a: SVar, b: SVar) -> SVar {
-		let val = self.pool.scalar(a) / self.pool.scalar(b);
-		let out = self.pool.alloc_scalar_with(val);
-		self.tape.push(Op::DivS {
-			a: a.0,
-			b: b.0,
-			out,
-		});
-		SVar(out)
-	}
-
-	/// −a
-	#[inline]
-	pub fn neg_s(&mut self, a: SVar) -> SVar {
-		let val = T::zero() - self.pool.scalar(a);
-		let out = self.pool.alloc_scalar_with(val);
-		self.tape.push(Op::NegS { a: a.0, out });
-		SVar(out)
-	}
-
-	/// exp(a)
-	#[inline]
-	pub fn exp_s(&mut self, a: SVar) -> SVar {
-		let val = self.pool.scalar(a).exp();
-		let out = self.pool.alloc_scalar_with(val);
-		self.tape.push(Op::ExpS { a: a.0, out });
-		SVar(out)
-	}
-
-	/// ln(a), for a > 0
-	#[inline]
-	pub fn log_s(&mut self, a: SVar) -> SVar {
-		let val = self.pool.scalar(a).ln();
-		let out = self.pool.alloc_scalar_with(val);
-		self.tape.push(Op::LogS { a: a.0, out });
-		SVar(out)
-	}
-
-	/// √a, differentiable for a > 0
-	#[inline]
-	pub fn sqrt_s(&mut self, a: SVar) -> SVar {
-		let val = self.pool.scalar(a).sqrt();
-		let out = self.pool.alloc_scalar_with(val);
-		self.tape.push(Op::SqrtS { a: a.0, out });
-		SVar(out)
-	}
-
-	/// sin(a)
-	#[inline]
-	pub fn sin_s(&mut self, a: SVar) -> SVar {
-		let val = self.pool.scalar(a).sin();
-		let out = self.pool.alloc_scalar_with(val);
-		self.tape.push(Op::SinS { a: a.0, out });
-		SVar(out)
-	}
-
-	/// cos(a)
-	#[inline]
-	pub fn cos_s(&mut self, a: SVar) -> SVar {
-		let val = self.pool.scalar(a).cos();
-		let out = self.pool.alloc_scalar_with(val);
-		self.tape.push(Op::CosS { a: a.0, out });
-		SVar(out)
-	}
-
-	/// |a|, whose derivative is taken as sign(a), 0 at a = 0
-	#[inline]
-	pub fn abs_s(&mut self, a: SVar) -> SVar {
-		let val = self.pool.scalar(a).abs();
-		let out = self.pool.alloc_scalar_with(val);
-		self.tape.push(Op::AbsS { a: a.0, out });
-		SVar(out)
-	}
-
-	/// base^exp, for base > 0 when `exp` is differentiated
-	#[inline]
-	pub fn pow_s(&mut self, base: SVar, exp: SVar) -> SVar {
-		let val = self.pool.scalar(base).powf(self.pool.scalar(exp));
-		let out = self.pool.alloc_scalar_with(val);
-		self.tape.push(Op::PowS {
-			base: base.0,
-			exp: exp.0,
-			out,
-		});
-		SVar(out)
-	}
-
-	// ═══════════════════════════════════════════════════════════════════
-	//  Vector operations
-	// ═══════════════════════════════════════════════════════════════════
-
-	/// a + b
-	#[inline]
-	pub fn add_v(&mut self, a: VVar, b: VVar) -> VVar {
-		let len = self.pool.vector(a).len();
-		let out = self.pool.alloc_vector(len);
-		{
-			let (src, dst) = self.pool.vec_ref_mut(a.0, out);
-			dst.copy_from(src);
-		}
-		{
-			let (src, dst) = self.pool.vec_ref_mut(b.0, out);
-			dst.add_assign(src);
-		}
-		self.tape.push(Op::AddV {
-			a: a.0,
-			b: b.0,
-			out,
-		});
-		VVar(out)
-	}
-
-	/// a − b
-	#[inline]
-	pub fn sub_v(&mut self, a: VVar, b: VVar) -> VVar {
-		let len = self.pool.vector(a).len();
-		let out = self.pool.alloc_vector(len);
-		{
-			let (src, dst) = self.pool.vec_ref_mut(a.0, out);
-			dst.copy_from(src);
-		}
-		{
-			let (src, dst) = self.pool.vec_ref_mut(b.0, out);
-			dst.sub_assign(src);
-		}
-		self.tape.push(Op::SubV {
-			a: a.0,
-			b: b.0,
-			out,
-		});
-		VVar(out)
-	}
-
-	/// −a
-	#[inline]
-	pub fn neg_v(&mut self, a: VVar) -> VVar {
-		let len = self.pool.vector(a).len();
-		let out = self.pool.alloc_vector(len);
-		{
-			let (src, dst) = self.pool.vec_ref_mut(a.0, out);
-			dst.axpy(T::zero() - T::one(), src, T::zero());
-		}
-		self.tape.push(Op::NegV { a: a.0, out });
-		VVar(out)
-	}
-
-	/// The entry-wise product a ⊙ b.
-	#[inline]
-	pub fn component_mul_v(&mut self, a: VVar, b: VVar) -> VVar {
-		let len = self.pool.vector(a).len();
-		let out = self.pool.alloc_vector(len);
-		{
-			let (src, dst) = self.pool.vec_ref_mut(a.0, out);
-			dst.copy_from(src);
-		}
-		{
-			let (src, dst) = self.pool.vec_ref_mut(b.0, out);
-			dst.component_mul_assign(src);
-		}
-		self.tape.push(Op::ComponentMulV {
-			a: a.0,
-			b: b.0,
-			out,
-		});
-		VVar(out)
-	}
-
-	/// s · v
-	#[inline]
-	pub fn scale_v(&mut self, s: SVar, v: VVar) -> VVar {
-		let len = self.pool.vector(v).len();
-		let alpha = self.pool.scalar(s);
-		let out = self.pool.alloc_vector(len);
-		{
-			let (src, dst) = self.pool.vec_ref_mut(v.0, out);
-			dst.copy_from(src);
-		}
-		self.pool.vector_mut(VVar(out)).scale_mut(alpha);
-		self.tape.push(Op::ScaleV {
-			s: s.0,
-			v: v.0,
-			out,
-		});
-		VVar(out)
-	}
-
-	/// aᵀb
-	#[inline]
-	pub fn dot(&mut self, a: VVar, b: VVar) -> SVar {
-		let val = self.pool.vector(a).dot(self.pool.vector(b));
-		let out = self.pool.alloc_scalar_with(val);
-		self.tape.push(Op::DotV {
-			a: a.0,
-			b: b.0,
-			out,
-		});
-		SVar(out)
-	}
-
-	/// ‖v‖, whose gradient v/‖v‖ is taken as 0 at v = 0
-	#[inline]
-	pub fn norm_v(&mut self, v: VVar) -> SVar {
-		let val = self.pool.vector(v).norm();
-		let out = self.pool.alloc_scalar_with(val);
-		self.tape.push(Op::NormV { v: v.0, out });
-		SVar(out)
-	}
-
-	/// ‖v‖²
-	#[inline]
-	pub fn norm_sq_v(&mut self, v: VVar) -> SVar {
-		let val = self.pool.vector(v).norm_squared();
-		let out = self.pool.alloc_scalar_with(val);
-		self.tape.push(Op::NormSqV { v: v.0, out });
-		SVar(out)
-	}
-
-	/// Σᵢ vᵢ
-	#[inline]
-	pub fn sum_v(&mut self, v: VVar) -> SVar {
-		let val = self.pool.vector(v).iter().fold(T::zero(), |acc, x| acc + x);
-		let out = self.pool.alloc_scalar_with(val);
-		self.tape.push(Op::SumV { v: v.0, out });
-		SVar(out)
-	}
-
-	// ═══════════════════════════════════════════════════════════════════
-	//  Matrix operations
-	// ═══════════════════════════════════════════════════════════════════
-
-	/// A + B
-	#[inline]
-	pub fn add_m(&mut self, a: MVar, b: MVar) -> MVar {
-		let (r, c) = (self.pool.matrix(a).nrows(), self.pool.matrix(a).ncols());
-		let out = self.pool.alloc_matrix(r, c);
-		{
-			let (src, dst) = self.pool.mat_ref_mut(a.0, out);
-			dst.copy_from(src);
-		}
-		{
-			let (src, dst) = self.pool.mat_ref_mut(b.0, out);
-			dst.add_assign(src);
-		}
-		self.tape.push(Op::AddM {
-			a: a.0,
-			b: b.0,
-			out,
-		});
-		MVar(out)
-	}
-
-	/// A − B
-	#[inline]
-	pub fn sub_m(&mut self, a: MVar, b: MVar) -> MVar {
-		let (r, c) = (self.pool.matrix(a).nrows(), self.pool.matrix(a).ncols());
-		let out = self.pool.alloc_matrix(r, c);
-		{
-			let (src, dst) = self.pool.mat_ref_mut(a.0, out);
-			dst.copy_from(src);
-		}
-		{
-			let (src, dst) = self.pool.mat_ref_mut(b.0, out);
-			dst.sub_assign(src);
-		}
-		self.tape.push(Op::SubM {
-			a: a.0,
-			b: b.0,
-			out,
-		});
-		MVar(out)
-	}
-
-	/// −A
-	#[inline]
-	pub fn neg_m(&mut self, a: MVar) -> MVar {
-		let (r, c) = (self.pool.matrix(a).nrows(), self.pool.matrix(a).ncols());
-		let out = self.pool.alloc_matrix(r, c);
-		{
-			let (src, dst) = self.pool.mat_ref_mut(a.0, out);
-			dst.mat_axpy(T::zero() - T::one(), src, T::zero());
-		}
-		self.tape.push(Op::NegM { a: a.0, out });
-		MVar(out)
-	}
-
-	/// s · M
-	#[inline]
-	pub fn scale_m(&mut self, s: SVar, m: MVar) -> MVar {
-		let (r, c) = (self.pool.matrix(m).nrows(), self.pool.matrix(m).ncols());
-		let alpha = self.pool.scalar(s);
-		let out = self.pool.alloc_matrix(r, c);
-		{
-			let (src, dst) = self.pool.mat_ref_mut(m.0, out);
-			dst.copy_from(src);
-		}
-		self.pool.matrix_mut(MVar(out)).scale_mut(alpha);
-		self.tape.push(Op::ScaleM {
-			s: s.0,
-			m: m.0,
-			out,
-		});
-		MVar(out)
-	}
-
-	/// A B
-	#[inline]
-	pub fn mat_mul(&mut self, a: MVar, b: MVar) -> MVar {
-		let r = self.pool.matrix(a).nrows();
-		let c = self.pool.matrix(b).ncols();
-		let out = self.pool.alloc_matrix(r, c);
-		{
-			let (ma, mb, dst) = self.pool.mat_ref2_mut(a.0, b.0, out);
-			dst.gemm(T::one(), ma.as_view(), mb.as_view(), T::zero());
-		}
-		self.tape.push(Op::MatMul {
-			a: a.0,
-			b: b.0,
-			out,
-		});
-		MVar(out)
-	}
-
-	/// M v
-	#[inline]
-	pub fn mat_vec(&mut self, m: MVar, v: VVar) -> VVar {
-		let nrows = self.pool.matrix(m).nrows();
-		let out = self.pool.alloc_vector(nrows);
-		// Borrow matrices and vectors arenas independently.
-		let mat = &self.pool.matrices[m.idx()];
-		let (left, right) = self.pool.vectors.split_at_mut(out as usize);
-		let src = &left[v.idx()];
-		let dst = &mut right[0];
-		mat.mat_vec_into(src, dst);
-		self.tape.push(Op::MatVec {
-			m: m.0,
-			v: v.0,
-			out,
-		});
-		VVar(out)
-	}
-
-	/// Aᵀ
-	#[inline]
-	pub fn transpose_m(&mut self, a: MVar) -> MVar {
-		let (r, c) = (self.pool.matrix(a).nrows(), self.pool.matrix(a).ncols());
-		let out = self.pool.alloc_matrix(c, r);
-		{
-			let (src, dst) = self.pool.mat_ref_mut(a.0, out);
-			src.transpose_into(dst);
-		}
-		self.tape.push(Op::TransposeM { a: a.0, out });
-		MVar(out)
-	}
-
-	/// tr(M), for a square M
-	#[inline]
-	pub fn trace_m(&mut self, m: MVar) -> SVar {
-		let val = self.pool.matrix(m).trace();
-		let out = self.pool.alloc_scalar_with(val);
-		self.tape.push(Op::TraceM { m: m.0, out });
-		SVar(out)
-	}
-
-	/// ⟨A, B⟩ = tr(AᵀB)
-	#[inline]
-	pub fn frob_dot(&mut self, a: MVar, b: MVar) -> SVar {
-		let val = self.pool.matrix(a).frobenius_dot(self.pool.matrix(b));
-		let out = self.pool.alloc_scalar_with(val);
-		self.tape.push(Op::FrobDotM {
-			a: a.0,
-			b: b.0,
-			out,
-		});
-		SVar(out)
-	}
-
-	// ═══════════════════════════════════════════════════════════════════
-	//  Fused operations
-	// ═══════════════════════════════════════════════════════════════════
-
-	/// Computes `A·x + b` in a single fused operation.
-	#[inline]
-	pub fn linear_layer(&mut self, a: MVar, x: VVar, b: VVar) -> VVar {
-		let nrows = self.pool.matrix(a).nrows();
-		let out = self.pool.alloc_vector(nrows);
-		// out = A·x
-		{
-			let mat = &self.pool.matrices[a.idx()];
-			let (left, right) = self.pool.vectors.split_at_mut(out as usize);
-			let xv = &left[x.idx()];
-			let ov = &mut right[0];
-			mat.mat_vec_into(xv, ov);
-		}
-		// out += b
-		{
-			let (src, dst) = self.pool.vec_ref_mut(b.0, out);
-			dst.add_assign(src);
-		}
-		self.tape.push(Op::LinearLayer {
-			a: a.0,
-			x: x.0,
-			b: b.0,
-			out,
-		});
-		VVar(out)
-	}
-
-	/// Computes `xᵀ·A·x` (quadratic form) with a scratch buffer for `A·x`.
-	#[inline]
-	pub fn quad_form(&mut self, x: VVar, a: MVar) -> SVar {
-		let n = self.pool.vector(x).len();
-		// Scratch vector for A·x (saved for backward)
-		let ax = self.pool.alloc_vector(n);
-		// Compute A·x into scratch
-		{
-			let mat = &self.pool.matrices[a.idx()];
-			let (left, right) = self.pool.vectors.split_at_mut(ax as usize);
-			let xv = &left[x.idx()];
-			let axv = &mut right[0];
-			mat.mat_vec_into(xv, axv);
-		}
-		// dot(x, A·x)
-		let val = {
-			let (xv, axv) = self.pool.vec_ref_mut(x.0, ax);
-			xv.dot(axv)
-		};
-		let out = self.pool.alloc_scalar_with(val);
-		self.tape.push(Op::QuadForm {
-			x: x.0,
-			a: a.0,
-			ax,
-			out,
-		});
-		SVar(out)
-	}
-
-	// ═══════════════════════════════════════════════════════════════════
-	//  Backward pass
-	// ═══════════════════════════════════════════════════════════════════
-
-	/// Runs reverse-mode AD, accumulating gradients in the gradient pool.
-	///
-	/// The output scalar `loss` is seeded with gradient 1.
-	pub fn backward(&mut self, loss: SVar) {
-		// Initialise the gradient pool — zero everything, seed output = 1.
-		self.grad.ensure_scalars_zeroed(self.pool.scalar_cursor());
-		self.grad.ensure_vectors_zeroed_like(&self.pool);
-		self.grad.ensure_matrices_zeroed_like(&self.pool);
-		*self.grad.scalar_mut(loss) = T::one();
-
-		// Traverse tape in reverse
-		backward::backward_pass(&self.pool, &mut self.grad, self.tape.ops());
-	}
-
-	// ═══════════════════════════════════════════════════════════════════
-	//  Value / gradient extraction
-	// ═══════════════════════════════════════════════════════════════════
-
-	/// Reads the scalar value stored at `v`.
-	#[inline]
-	pub fn scalar_value(&self, v: SVar) -> T {
-		self.pool.scalar(v)
-	}
-
-	/// Returns the gradient w.r.t. a vector input.
-	#[inline]
-	pub fn gradient_vector(&self, v: VVar) -> &B::Vector {
-		self.grad.vector(v)
-	}
-
-	/// Returns the gradient w.r.t. a matrix input.
-	#[inline]
-	pub fn gradient_matrix(&self, v: MVar) -> &B::Matrix {
-		self.grad.matrix(v)
-	}
+	pub(crate) instructions: Vec<Instruction>,
+	pub(crate) activity: Activity,
+	pub(crate) inputs: Vec<Var>,
+	pub(crate) values: Pool<T, B>,
+	pub(crate) adjoints: Pool<T, B>,
+	/// The number of instructions evaluated.
+	executed: usize,
+	/// Whether the adjoints are those of the instructions recorded.
+	differentiated: bool,
+	/// Whether the inputs are placeholders, the session recording a
+	/// function without evaluating it.
+	tracing: bool,
 }
 
 impl<T: RealScalar, B: LinAlgBackend<T>> Default for AdSession<T, B> {
 	fn default() -> Self {
 		Self::new()
+	}
+}
+
+impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
+	/// An empty session.
+	#[must_use]
+	pub const fn new() -> Self {
+		Self {
+			instructions: Vec::new(),
+			activity: Activity::new(),
+			inputs: Vec::new(),
+			values: Pool::new(),
+			adjoints: Pool::new(),
+			executed: 0,
+			differentiated: false,
+			tracing: false,
+		}
+	}
+
+	/// An empty session that records a function without evaluating it, to
+	/// build a [`Function`](crate::Function): its inputs are placeholders,
+	/// created by [`input`](Self::input), and only the values that do not
+	/// depend on them can be read.
+	#[must_use]
+	pub const fn tracing() -> Self {
+		let mut session = Self::new();
+		session.tracing = true;
+		session
+	}
+
+	/// Removes every recorded operation and variable, keeping the arenas
+	/// for the next recording.
+	pub fn reset(&mut self) {
+		self.instructions.clear();
+		self.activity.clear();
+		self.inputs.clear();
+		self.executed = 0;
+		self.differentiated = false;
+	}
+
+	/// The number of instructions recorded.
+	#[must_use]
+	pub const fn instruction_count(&self) -> usize {
+		self.instructions.len()
+	}
+
+	// ── Inputs and constants ─────────────────────────────────────────
+
+	/// A new slot of `shape`, active or not.
+	fn slot(&mut self, shape: Shape, active: bool) -> Var {
+		let var = self.activity.push(shape.kind(), active);
+		self.values.ensure(var, shape);
+		self.differentiated = false;
+		var
+	}
+
+	fn new_input(&mut self, shape: Shape) -> Var {
+		let var = self.slot(shape, true);
+		self.inputs.push(var);
+		var
+	}
+
+	/// An input of the given shape, whose value is zero: the variables the
+	/// outputs are differentiated with respect to.
+	pub fn input(&mut self, shape: Shape) -> Var {
+		let var = self.new_input(shape);
+		self.values.zero(var);
+		var
+	}
+
+	/// A scalar input of value `value`.
+	pub fn input_scalar(&mut self, value: T) -> SVar {
+		let var = SVar::from_var(self.new_input(Shape::Scalar));
+		*self.values.scalar_mut(var) = value;
+		var
+	}
+
+	/// A vector input, copied from `value`.
+	pub fn input_vector(&mut self, value: &B::Vector) -> VVar {
+		let var = VVar::from_var(self.new_input(Shape::Vector(value.len())));
+		self.values.vector_mut(var).copy_from(value);
+		var
+	}
+
+	/// A matrix input, copied from `value`.
+	pub fn input_matrix(&mut self, value: &B::Matrix) -> MVar {
+		let shape = Shape::Matrix(value.nrows(), value.ncols());
+		let var = MVar::from_var(self.new_input(shape));
+		self.values.matrix_mut(var).copy_from(value);
+		var
+	}
+
+	/// A scalar constant.
+	pub fn constant_scalar(&mut self, value: T) -> SVar {
+		let var = SVar::from_var(self.slot(Shape::Scalar, false));
+		*self.values.scalar_mut(var) = value;
+		var
+	}
+
+	/// A vector constant, copied from `value`.
+	pub fn constant_vector(&mut self, value: &B::Vector) -> VVar {
+		let var = VVar::from_var(self.slot(Shape::Vector(value.len()), false));
+		self.values.vector_mut(var).copy_from(value);
+		var
+	}
+
+	/// A matrix constant, copied from `value`.
+	pub fn constant_matrix(&mut self, value: &B::Matrix) -> MVar {
+		let shape = Shape::Matrix(value.nrows(), value.ncols());
+		let var = MVar::from_var(self.slot(shape, false));
+		self.values.matrix_mut(var).copy_from(value);
+		var
+	}
+
+	// ── Recording ────────────────────────────────────────────────────
+
+	/// Panics unless `var` is a variable of this session.
+	#[track_caller]
+	fn check(&self, var: Var) {
+		assert!(
+			var.index() < self.activity.len(var.kind()),
+			"{var:?} is not a variable of this session"
+		);
+	}
+
+	/// Records `operation` on `operands`, and returns the variable of its
+	/// result.
+	///
+	/// # Errors
+	///
+	/// A [`ShapeError`] if the operation does not apply to operands of
+	/// these numbers, kinds or shapes; nothing is recorded then.
+	#[track_caller]
+	pub fn apply(&mut self, operation: Operation, operands: &[Var]) -> Result<Var, ShapeError> {
+		let mut shapes = [Shape::Scalar; 2];
+		for (shape, &var) in shapes.iter_mut().zip(operands) {
+			self.check(var);
+			*shape = self.values.shape(var);
+		}
+		let out = operation.output_shape(&shapes[..operands.len().min(2)])?;
+		let active = operands.iter().any(|&var| self.activity.is_active(var));
+		let out = self.slot(out, active);
+		self.instructions.push(Instruction {
+			operation,
+			operands: [operands[0], *operands.get(1).unwrap_or(&operands[0])],
+			out,
+		});
+		Ok(out)
+	}
+
+	/// [`apply`](Self::apply) for typed operands and result.
+	#[track_caller]
+	fn record<V: Variable>(&mut self, operation: Operation, operands: &[Var]) -> V {
+		match self.apply(operation, operands) {
+			Ok(out) => V::from_var(out),
+			Err(error) => panic!("{error}"),
+		}
+	}
+
+	/// f(a), entry-wise.
+	#[track_caller]
+	pub fn elementwise<V: Variable>(&mut self, f: Elementwise, a: V) -> V {
+		self.record(Operation::Elementwise(f), &[a.into()])
+	}
+
+	/// −a
+	#[track_caller]
+	pub fn neg<V: Variable>(&mut self, a: V) -> V {
+		self.elementwise(Elementwise::Negative, a)
+	}
+
+	/// |a|, entry-wise; the derivative at 0 is taken as 0.
+	#[track_caller]
+	pub fn abs<V: Variable>(&mut self, a: V) -> V {
+		self.elementwise(Elementwise::Absolute, a)
+	}
+
+	/// a², entry-wise.
+	#[track_caller]
+	pub fn square<V: Variable>(&mut self, a: V) -> V {
+		self.elementwise(Elementwise::Square, a)
+	}
+
+	/// √a, entry-wise; differentiable for a > 0.
+	#[track_caller]
+	pub fn sqrt<V: Variable>(&mut self, a: V) -> V {
+		self.elementwise(Elementwise::Sqrt, a)
+	}
+
+	/// eᵃ, entry-wise.
+	#[track_caller]
+	pub fn exp<V: Variable>(&mut self, a: V) -> V {
+		self.elementwise(Elementwise::Exp, a)
+	}
+
+	/// eᵃ − 1, entry-wise, accurate near 0.
+	#[track_caller]
+	pub fn exp_m1<V: Variable>(&mut self, a: V) -> V {
+		self.elementwise(Elementwise::Expm1, a)
+	}
+
+	/// ln a, entry-wise, for a > 0.
+	#[track_caller]
+	pub fn ln<V: Variable>(&mut self, a: V) -> V {
+		self.elementwise(Elementwise::Log, a)
+	}
+
+	/// ln(1 + a), entry-wise, accurate near 0, for a > −1.
+	#[track_caller]
+	pub fn ln_1p<V: Variable>(&mut self, a: V) -> V {
+		self.elementwise(Elementwise::Log1p, a)
+	}
+
+	/// sin a, entry-wise.
+	#[track_caller]
+	pub fn sin<V: Variable>(&mut self, a: V) -> V {
+		self.elementwise(Elementwise::Sin, a)
+	}
+
+	/// cos a, entry-wise.
+	#[track_caller]
+	pub fn cos<V: Variable>(&mut self, a: V) -> V {
+		self.elementwise(Elementwise::Cos, a)
+	}
+
+	/// tanh a, entry-wise.
+	#[track_caller]
+	pub fn tanh<V: Variable>(&mut self, a: V) -> V {
+		self.elementwise(Elementwise::Tanh, a)
+	}
+
+	/// f(a, b), entry-wise: `a` and `b` have the same shape, or one is a
+	/// scalar, broadcast to the shape of the other.
+	#[track_caller]
+	pub fn binary<A, C>(&mut self, f: Binary, a: A, b: C) -> A::Output
+	where
+		A: Broadcast<C>,
+		C: Variable,
+	{
+		self.record(Operation::Binary(f), &[a.into(), b.into()])
+	}
+
+	/// a + b, entry-wise (see [`binary`](Self::binary)).
+	#[track_caller]
+	pub fn add<A: Broadcast<C>, C: Variable>(&mut self, a: A, b: C) -> A::Output {
+		self.binary(Binary::Add, a, b)
+	}
+
+	/// a − b, entry-wise (see [`binary`](Self::binary)).
+	#[track_caller]
+	pub fn sub<A: Broadcast<C>, C: Variable>(&mut self, a: A, b: C) -> A::Output {
+		self.binary(Binary::Subtract, a, b)
+	}
+
+	/// a · b, entry-wise (see [`binary`](Self::binary)): the scaling of an
+	/// array by a scalar, or the Hadamard product of two arrays.
+	#[track_caller]
+	pub fn mul<A: Broadcast<C>, C: Variable>(&mut self, a: A, b: C) -> A::Output {
+		self.binary(Binary::Multiply, a, b)
+	}
+
+	/// a / b, entry-wise (see [`binary`](Self::binary)).
+	#[track_caller]
+	pub fn div<A: Broadcast<C>, C: Variable>(&mut self, a: A, b: C) -> A::Output {
+		self.binary(Binary::Divide, a, b)
+	}
+
+	/// aᵇ, entry-wise (see [`binary`](Self::binary)); differentiable in b
+	/// for a > 0.
+	#[track_caller]
+	pub fn powf<A: Broadcast<C>, C: Variable>(&mut self, a: A, b: C) -> A::Output {
+		self.binary(Binary::Power, a, b)
+	}
+
+	/// max(a, b), entry-wise (see [`binary`](Self::binary)).
+	#[track_caller]
+	pub fn max<A: Broadcast<C>, C: Variable>(&mut self, a: A, b: C) -> A::Output {
+		self.binary(Binary::Maximum, a, b)
+	}
+
+	/// min(a, b), entry-wise (see [`binary`](Self::binary)).
+	#[track_caller]
+	pub fn min<A: Broadcast<C>, C: Variable>(&mut self, a: A, b: C) -> A::Output {
+		self.binary(Binary::Minimum, a, b)
+	}
+
+	/// ln(eᵃ + eᵇ), entry-wise and without overflow (see
+	/// [`binary`](Self::binary)); `ln_add_exp(0, a)` is the softplus of a.
+	#[track_caller]
+	pub fn ln_add_exp<A: Broadcast<C>, C: Variable>(&mut self, a: A, b: C) -> A::Output {
+		self.binary(Binary::LogAddExp, a, b)
+	}
+
+	/// The sum of the entries.
+	#[track_caller]
+	pub fn sum<V: Variable>(&mut self, a: V) -> SVar {
+		self.record(Operation::Sum, &[a.into()])
+	}
+
+	/// The sum of the products of the entries of `a` and `b`: aᵀb for
+	/// vectors, tr(AᵀB) for matrices.
+	#[track_caller]
+	pub fn dot<V: Variable>(&mut self, a: V, b: V) -> SVar {
+		self.record(Operation::Dot, &[a.into(), b.into()])
+	}
+
+	/// The Euclidean norm, Frobenius for matrices; its gradient is taken as
+	/// 0 at 0.
+	#[track_caller]
+	pub fn norm<V: Variable>(&mut self, a: V) -> SVar {
+		self.record(Operation::Norm, &[a.into()])
+	}
+
+	/// tr(A), for a square A.
+	#[track_caller]
+	pub fn trace(&mut self, a: MVar) -> SVar {
+		self.record(Operation::Trace, &[a.into()])
+	}
+
+	/// Aᵀ
+	#[track_caller]
+	pub fn transpose(&mut self, a: MVar) -> MVar {
+		self.record(Operation::Transpose, &[a.into()])
+	}
+
+	/// AB
+	#[track_caller]
+	pub fn matmul(&mut self, a: MVar, b: MVar) -> MVar {
+		self.record(Operation::MatMul, &[a.into(), b.into()])
+	}
+
+	/// Ax
+	#[track_caller]
+	pub fn mat_vec(&mut self, a: MVar, x: VVar) -> VVar {
+		self.record(Operation::MatVec, &[a.into(), x.into()])
+	}
+
+	/// Aᵀx
+	#[track_caller]
+	pub fn mat_t_vec(&mut self, a: MVar, x: VVar) -> VVar {
+		self.record(Operation::MatTVec, &[a.into(), x.into()])
+	}
+
+	/// uvᵀ
+	#[track_caller]
+	pub fn outer(&mut self, u: VVar, v: VVar) -> MVar {
+		self.record(Operation::Outer, &[u.into(), v.into()])
+	}
+
+	/// The entry `i` of a vector.
+	#[track_caller]
+	pub fn element(&mut self, a: VVar, i: usize) -> SVar {
+		self.record(Operation::Element(i), &[a.into()])
+	}
+
+	/// The entry `(i, j)` of a matrix.
+	#[track_caller]
+	pub fn matrix_element(&mut self, a: MVar, i: usize, j: usize) -> SVar {
+		self.record(Operation::MatrixElement(i, j), &[a.into()])
+	}
+
+	/// The column `j` of a matrix.
+	#[track_caller]
+	pub fn column(&mut self, a: MVar, j: usize) -> VVar {
+		self.record(Operation::Column(j), &[a.into()])
+	}
+
+	/// The row `i` of a matrix, as a vector.
+	#[track_caller]
+	pub fn row(&mut self, a: MVar, i: usize) -> VVar {
+		self.record(Operation::Row(i), &[a.into()])
+	}
+
+	/// The sums of the columns of a matrix, one entry per column.
+	#[track_caller]
+	pub fn column_sums(&mut self, a: MVar) -> VVar {
+		self.record(Operation::ColumnSums, &[a.into()])
+	}
+
+	/// The sums of the rows of a matrix, one entry per row.
+	#[track_caller]
+	pub fn row_sums(&mut self, a: MVar) -> VVar {
+		self.record(Operation::RowSums, &[a.into()])
+	}
+
+	// ── Evaluation ───────────────────────────────────────────────────
+
+	/// The shape of the value of `var`.
+	#[track_caller]
+	pub fn shape(&self, var: impl Into<Var>) -> Shape {
+		let var = var.into();
+		self.check(var);
+		self.values.shape(var)
+	}
+
+	/// Whether the value of `var` depends on an input.
+	#[track_caller]
+	pub fn is_active(&self, var: impl Into<Var>) -> bool {
+		let var = var.into();
+		self.check(var);
+		self.activity.is_active(var)
+	}
+
+	/// Evaluates the instructions recorded since the last evaluation;
+	/// tracing, only those that do not depend on an input.
+	fn evaluate(&mut self) {
+		for instruction in &self.instructions[self.executed..] {
+			if !(self.tracing && self.activity.is_active(instruction.out)) {
+				forward(&mut self.values, instruction);
+			}
+		}
+		self.executed = self.instructions.len();
+	}
+
+	/// Panics if the value of `var` is unknown: tracing, the values that
+	/// depend on an input are.
+	#[track_caller]
+	fn readable(&self, var: Var) {
+		self.check(var);
+		assert!(
+			!(self.tracing && self.activity.is_active(var)),
+			"a tracing session does not evaluate the values that depend on its inputs"
+		);
+	}
+
+	/// The value of a scalar.
+	///
+	/// # Panics
+	///
+	/// In a [`tracing`](Self::tracing) session, if it depends on an input.
+	#[track_caller]
+	pub fn value(&mut self, v: SVar) -> T {
+		self.readable(v.into());
+		self.evaluate();
+		self.values.scalar(v)
+	}
+
+	/// The value of a vector.
+	///
+	/// # Panics
+	///
+	/// In a [`tracing`](Self::tracing) session, if it depends on an input.
+	#[track_caller]
+	pub fn vector_value(&mut self, v: VVar) -> &B::Vector {
+		self.readable(v.into());
+		self.evaluate();
+		self.values.vector(v)
+	}
+
+	/// The value of a matrix.
+	///
+	/// # Panics
+	///
+	/// In a [`tracing`](Self::tracing) session, if it depends on an input.
+	#[track_caller]
+	pub fn matrix_value(&mut self, v: MVar) -> &B::Matrix {
+		self.readable(v.into());
+		self.evaluate();
+		self.values.matrix(v)
+	}
+
+	/// Differentiates `output`: the gradients of the active values are
+	/// then available from [`gradient_scalar`](Self::gradient_scalar),
+	/// [`gradient_vector`](Self::gradient_vector) and
+	/// [`gradient_matrix`](Self::gradient_matrix).
+	///
+	/// # Panics
+	///
+	/// In a [`tracing`](Self::tracing) session.
+	#[track_caller]
+	pub fn backward(&mut self, output: SVar) {
+		assert!(!self.tracing, "a tracing session does not differentiate");
+		self.check(output.into());
+		self.evaluate();
+		for kind in [Kind::Scalar, Kind::Vector, Kind::Matrix] {
+			for i in 0..self.activity.len(kind) {
+				let var = Var::new(kind, u32::try_from(i).expect("fewer than 2³² slots"));
+				self.adjoints.ensure(var, self.values.shape(var));
+			}
+		}
+		backward_pass(
+			&self.instructions,
+			&self.activity,
+			&self.values,
+			&mut self.adjoints,
+			output,
+		);
+		self.differentiated = true;
+	}
+
+	/// Panics unless the last output differentiated has a gradient with
+	/// respect to `var`.
+	#[track_caller]
+	fn differentiable(&self, var: Var) {
+		self.check(var);
+		assert!(
+			self.differentiated,
+			"no output has been differentiated since the last recording"
+		);
+		assert!(
+			self.activity.is_active(var),
+			"{var:?} does not depend on an input: its gradient is zero"
+		);
+	}
+
+	/// The gradient of the last output differentiated with respect to `v`.
+	///
+	/// # Panics
+	///
+	/// If no output has been differentiated since the last operation was
+	/// recorded, or if `v` does not depend on an input.
+	#[track_caller]
+	pub fn gradient_scalar(&self, v: SVar) -> T {
+		self.differentiable(v.into());
+		self.adjoints.scalar(v)
+	}
+
+	/// The gradient of the last output differentiated with respect to `v`.
+	///
+	/// # Panics
+	///
+	/// As [`gradient_scalar`](Self::gradient_scalar).
+	#[track_caller]
+	pub fn gradient_vector(&self, v: VVar) -> &B::Vector {
+		self.differentiable(v.into());
+		self.adjoints.vector(v)
+	}
+
+	/// The gradient of the last output differentiated with respect to `v`.
+	///
+	/// # Panics
+	///
+	/// As [`gradient_scalar`](Self::gradient_scalar).
+	#[track_caller]
+	pub fn gradient_matrix(&self, v: MVar) -> &B::Matrix {
+		self.differentiable(v.into());
+		self.adjoints.matrix(v)
 	}
 }

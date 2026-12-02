@@ -1,446 +1,418 @@
-//! Reverse-mode backward pass — VJP accumulation.
+//! Differentiation of an instruction: the adjoints of its operands from
+//! that of its output.
 //!
-//! The core routine [`backward_pass`] traverses the tape in reverse,
-//! reading forward values from `pool` (immutable) and accumulating
-//! gradients into `grad` (mutable).  Because these are **separate**
-//! [`BufferPool`]s, the borrow checker is happy with no unsafe code.
-//!
-//! # Allocation guarantee
-//!
-//! After the first call (which may grow the gradient pool), every
-//! subsequent `backward_pass` with the same graph topology is
-//! **zero-allocation**.
+//! The rules accumulate into the adjoints of the active operands only:
+//! constants, and values computed from constants alone, receive nothing.
+//! An operand that appears twice, as in x ⊙ x, receives both contributions
+//! in turn.
 
-use riemannopt_core::linalg::{
-	LinAlgBackend, MatrixOps, MatrixView, RealScalar, VectorOps, VectorView,
-};
+use riemannopt_core::linalg::{LinAlgBackend, MatrixOps, MatrixView, RealScalar, VectorOps};
 
-use crate::pool::BufferPool;
-use crate::tape::Op;
-use crate::var::{MVar, SVar, VVar};
+use crate::operation::{Binary, Elementwise, Operation};
+use crate::pool::{BelowMut, Column, OutRef, Pool, Values};
+use crate::tape::{Activity, Instruction};
+use crate::var::{SVar, Shape, Var};
 
-// ═══════════════════════════════════════════════════════════════════════
-//  Main entry point
-// ═══════════════════════════════════════════════════════════════════════
-
-/// Traverses the tape in reverse, accumulating VJPs into `grad`.
-///
-/// `pool` holds the forward values (read-only), `grad` holds the
-/// gradient accumulators (read-write).  The caller must have already
-/// seeded the output gradient (typically `grad.scalar_mut(loss) = 1`).
+/// Differentiates `output` through `instructions`: sets the adjoints of
+/// the active values to the derivatives of `output` with respect to them.
+/// The adjoints of the other values are left as they are.
 pub fn backward_pass<T: RealScalar, B: LinAlgBackend<T>>(
-	pool: &BufferPool<T, B>,
-	grad: &mut BufferPool<T, B>,
-	ops: &[Op],
+	instructions: &[Instruction],
+	activity: &Activity,
+	values: &Pool<T, B>,
+	adjoints: &mut Pool<T, B>,
+	output: SVar,
 ) {
-	for &op in ops.iter().rev() {
-		backward_op::<T, B>(pool, grad, op);
+	for var in activity.active() {
+		adjoints.zero(var);
+	}
+	if !activity.is_active(output.into()) {
+		return;
+	}
+	*adjoints.scalar_mut(output) = T::one();
+	for instruction in instructions.iter().rev() {
+		if activity.is_active(instruction.out) {
+			backward(values, adjoints, activity, instruction);
+		}
 	}
 }
 
-// ═══════════════════════════════════════════════════════════════════════
-//  Per-operation VJP dispatch
-// ═══════════════════════════════════════════════════════════════════════
-
-#[inline]
-#[expect(clippy::too_many_lines, reason = "one arm per operation of the tape")]
-fn backward_op<T: RealScalar, B: LinAlgBackend<T>>(
-	pool: &BufferPool<T, B>,
-	grad: &mut BufferPool<T, B>,
-	op: Op,
+/// Adds to the adjoints of the active operands of `instruction` their
+/// contributions through it, given the adjoint of its output.
+fn backward<T: RealScalar, B: LinAlgBackend<T>>(
+	values: &Pool<T, B>,
+	adjoints: &mut Pool<T, B>,
+	activity: &Activity,
+	instruction: &Instruction,
 ) {
-	match op {
-		// ── Scalar ← Scalar × Scalar ─────────────────────────────────
-		Op::AddS { a, b, out } => {
-			let go = grad.scalar(SVar(out));
-			let ga = grad.scalar_mut(SVar(a));
-			*ga += go;
-			let gb = grad.scalar_mut(SVar(b));
-			*gb += go;
-		}
-		Op::SubS { a, b, out } => {
-			let go = grad.scalar(SVar(out));
-			let ga = grad.scalar_mut(SVar(a));
-			*ga += go;
-			let gb = grad.scalar_mut(SVar(b));
-			*gb -= go;
-		}
-		Op::MulS { a, b, out } => {
-			let go = grad.scalar(SVar(out));
-			let va = pool.scalar(SVar(a));
-			let vb = pool.scalar(SVar(b));
-			let ga = grad.scalar_mut(SVar(a));
-			*ga += go * vb;
-			let gb = grad.scalar_mut(SVar(b));
-			*gb += go * va;
-		}
-		Op::DivS { a, b, out } => {
-			let go = grad.scalar(SVar(out));
-			let va = pool.scalar(SVar(a));
-			let vb = pool.scalar(SVar(b));
-			let ga = grad.scalar_mut(SVar(a));
-			*ga += go / vb;
-			let gb = grad.scalar_mut(SVar(b));
-			*gb -= go * va / vb.powi(2);
-		}
-		Op::PowS { base, exp, out } => {
-			let go = grad.scalar(SVar(out));
-			let vb = pool.scalar(SVar(base));
-			let ve = pool.scalar(SVar(exp));
-			let out_val = pool.scalar(SVar(out));
-			let gb = grad.scalar_mut(SVar(base));
-			*gb += go * ve * vb.powf(ve - T::one());
-			let ge = grad.scalar_mut(SVar(exp));
-			*ge += go * out_val * vb.ln();
-		}
+	let (grads, go) = adjoints.split_for_accumulate(instruction.out);
+	let [a, b] = instruction.operands;
+	let mut rule = Rule {
+		values,
+		grads,
+		go,
+		a,
+		b,
+		out: instruction.out,
+		active_a: activity.is_active(a),
+		active_b: instruction.operation.arity() == 2 && activity.is_active(b),
+	};
+	match instruction.operation {
+		Operation::Elementwise(_)
+		| Operation::Binary(_)
+		| Operation::Sum
+		| Operation::Dot
+		| Operation::Norm => rule.entrywise(instruction.operation),
+		Operation::Trace
+		| Operation::Transpose
+		| Operation::MatMul
+		| Operation::MatVec
+		| Operation::MatTVec
+		| Operation::Outer => rule.linear_algebra(instruction.operation),
+		Operation::Element(_)
+		| Operation::MatrixElement(..)
+		| Operation::Column(_)
+		| Operation::Row(_)
+		| Operation::ColumnSums
+		| Operation::RowSums => rule.indexing(instruction.operation),
+	}
+}
 
-		// ── Scalar ← Scalar (unary) ──────────────────────────────────
-		Op::NegS { a, out } => {
-			let go = grad.scalar(SVar(out));
-			let ga = grad.scalar_mut(SVar(a));
-			*ga -= go;
-		}
-		Op::ExpS { a, out } => {
-			let go = grad.scalar(SVar(out));
-			let out_val = pool.scalar(SVar(out));
-			let ga = grad.scalar_mut(SVar(a));
-			*ga += go * out_val;
-		}
-		Op::LogS { a, out } => {
-			let go = grad.scalar(SVar(out));
-			let va = pool.scalar(SVar(a));
-			let ga = grad.scalar_mut(SVar(a));
-			*ga += go / va;
-		}
-		Op::SqrtS { a, out } => {
-			let go = grad.scalar(SVar(out));
-			let out_val = pool.scalar(SVar(out));
-			let two = T::one() + T::one();
-			let ga = grad.scalar_mut(SVar(a));
-			*ga += go / (two * out_val);
-		}
-		Op::SinS { a, out } => {
-			let go = grad.scalar(SVar(out));
-			let va = pool.scalar(SVar(a));
-			let ga = grad.scalar_mut(SVar(a));
-			*ga += go * va.cos();
-		}
-		Op::CosS { a, out } => {
-			let go = grad.scalar(SVar(out));
-			let va = pool.scalar(SVar(a));
-			let ga = grad.scalar_mut(SVar(a));
-			*ga -= go * va.sin();
-		}
-		Op::AbsS { a, out } => {
-			let go = grad.scalar(SVar(out));
-			let va = pool.scalar(SVar(a));
-			// The minimum-norm subgradient: 0 at 0, where signum gives ±1.
-			let slope = if va > T::zero() {
-				T::one()
-			} else if va < T::zero() {
-				-T::one()
-			} else {
-				T::zero()
-			};
-			let ga = grad.scalar_mut(SVar(a));
-			*ga += go * slope;
-		}
+/// The differentiation of an instruction out = op(a, b).
+struct Rule<'v, 'g, T: RealScalar, B: LinAlgBackend<T>> {
+	values: &'v Pool<T, B>,
+	/// The adjoints of the slots below the output.
+	grads: BelowMut<'g, T, B>,
+	/// The adjoint of the output.
+	go: OutRef<'g, T, B>,
+	a: Var,
+	b: Var,
+	out: Var,
+	active_a: bool,
+	active_b: bool,
+}
 
-		// ── Vector ← Vector × Vector ─────────────────────────────────
-		Op::AddV { a, b, out } => {
-			// grad_a += grad_out, grad_b += grad_out
-			if a == b {
-				let two = T::one() + T::one();
-				let (ga, go) = grad.vectors_mut_pair(a, out);
-				ga.axpy(two, go, T::one());
-			} else {
-				{
-					let (ga, go) = grad.vectors_mut_pair(a, out);
-					ga.add_assign(go);
-				}
-				{
-					let (gb, go) = grad.vectors_mut_pair(b, out);
-					gb.add_assign(go);
+impl<T: RealScalar, B: LinAlgBackend<T>> Rule<'_, '_, T, B> {
+	/// Entry-wise functions and reductions.
+	fn entrywise(&mut self, operation: Operation) {
+		let (values, a, b, out) = (self.values, self.a, self.b, self.out);
+		match operation {
+			Operation::Elementwise(f) => {
+				if self.active_a {
+					map(values, &mut self.grads, &self.go, f, a, out);
 				}
 			}
-		}
-		Op::SubV { a, b, out } => {
-			if a == b {
-				// grad_a += grad_out - grad_out = 0 → noop
-			} else {
-				{
-					let (ga, go) = grad.vectors_mut_pair(a, out);
-					ga.add_assign(go);
+			Operation::Binary(f) => {
+				if self.active_a {
+					zip(values, &mut self.grads, &self.go, f, [a, b], out, Side::A);
 				}
-				{
-					let (gb, go) = grad.vectors_mut_pair(b, out);
-					gb.sub_assign(go);
+				if self.active_b {
+					zip(values, &mut self.grads, &self.go, f, [a, b], out, Side::B);
 				}
 			}
-		}
-		Op::ComponentMulV { a, b, out } => {
-			// grad_a += grad_out ⊙ val(b)
-			// grad_b += grad_out ⊙ val(a)
-			let vb_slice = pool.vector(VVar(b)).as_slice();
-			{
-				let (ga, go) = grad.vectors_mut_pair(a, out);
-				let ga_s = ga.as_mut_slice();
-				let go_s = go.as_slice();
-				for i in 0..ga_s.len() {
-					ga_s[i] += go_s[i] * vb_slice[i];
+			Operation::Sum => {
+				if self.active_a {
+					add_constant(&mut self.grads, a, self.go.scalar());
 				}
 			}
-			let va_slice = pool.vector(VVar(a)).as_slice();
-			if b == a {
-				// a == b:  grad_a += grad_out ⊙ val(a) already done above,
-				// and grad_b is the same slot, so repeat
-				let (ga, go) = grad.vectors_mut_pair(a, out);
-				let ga_s = ga.as_mut_slice();
-				let go_s = go.as_slice();
-				for i in 0..ga_s.len() {
-					ga_s[i] += go_s[i] * va_slice[i];
+			Operation::Dot => {
+				let go = self.go.scalar();
+				if self.active_a {
+					axpy(values, &mut self.grads, go, b, a);
 				}
-			} else {
-				let (gb, go) = grad.vectors_mut_pair(b, out);
-				let gb_s = gb.as_mut_slice();
-				let go_s = go.as_slice();
-				for i in 0..gb_s.len() {
-					gb_s[i] += go_s[i] * va_slice[i];
+				if self.active_b {
+					axpy(values, &mut self.grads, go, a, b);
 				}
 			}
-		}
-		Op::NegV { a, out } => {
-			let (ga, go) = grad.vectors_mut_pair(a, out);
-			ga.sub_assign(go);
-		}
-
-		// ── Vector ← Scalar × Vector ─────────────────────────────────
-		Op::ScaleV { s, v, out } => {
-			let go = grad.vector(VVar(out));
-			let val_v = pool.vector(VVar(v));
-			let dot_val = go.dot(val_v);
-			let gs = grad.scalar_mut(SVar(s));
-			*gs += dot_val;
-			let val_s = pool.scalar(SVar(s));
-			let (gv, go) = grad.vectors_mut_pair(v, out);
-			gv.axpy(val_s, go, T::one());
-		}
-
-		// ── Scalar ← Vector (reductions) ─────────────────────────────
-		Op::DotV { a, b, out } => {
-			let go = grad.scalar(SVar(out));
-			// grad_a += go * val(b)
-			let val_b = pool.vector(VVar(b));
-			grad.vector_mut(VVar(a)).axpy(go, val_b, T::one());
-			// grad_b += go * val(a), the same slot when a == b: 2 go a.
-			let val_a = pool.vector(VVar(a));
-			grad.vector_mut(VVar(b)).axpy(go, val_a, T::one());
-		}
-		Op::NormV { v, out } => {
-			// d/dv ||v|| = v / ||v||
-			let go = grad.scalar(SVar(out));
-			let norm_val = pool.scalar(SVar(out));
-			if norm_val > T::zero() {
-				let scale = go / norm_val;
-				let val_v = pool.vector(VVar(v));
-				grad.vector_mut(VVar(v)).axpy(scale, val_v, T::one());
-			}
-		}
-		Op::NormSqV { v, out } => {
-			// d/dv ||v||² = 2v
-			let go = grad.scalar(SVar(out));
-			let two = T::one() + T::one();
-			let scale = two * go;
-			let val_v = pool.vector(VVar(v));
-			grad.vector_mut(VVar(v)).axpy(scale, val_v, T::one());
-		}
-		Op::SumV { v, out } => {
-			// d/dv sum(v) = ones
-			let go = grad.scalar(SVar(out));
-			let gv = grad.vector_mut(VVar(v));
-			let s = gv.as_mut_slice();
-			for val in s.iter_mut() {
-				*val += go;
-			}
-		}
-
-		// ── Matrix ← Matrix × Matrix ─────────────────────────────────
-		Op::AddM { a, b, out } => {
-			if a == b {
-				let two = T::one() + T::one();
-				let (ga, go) = grad.matrices_mut_pair(a, out);
-				ga.mat_axpy(two, go, T::one());
-			} else {
-				{
-					let (ga, go) = grad.matrices_mut_pair(a, out);
-					ga.add_assign(go);
-				}
-				{
-					let (gb, go) = grad.matrices_mut_pair(b, out);
-					gb.add_assign(go);
+			Operation::Norm => {
+				if self.active_a {
+					let (go, y) = (self.go.scalar(), values.scalar_of(out));
+					match a {
+						Var::Scalar(_) => {
+							let x = values.scalar_of(a);
+							*self.grads.scalar_mut(a) +=
+								go * Elementwise::Absolute.derivative(x, y);
+						}
+						// a/‖a‖, taken as 0 at a = 0.
+						_ if y > T::zero() => axpy(values, &mut self.grads, go / y, a, a),
+						_ => {}
+					}
 				}
 			}
+			_ => unreachable!("an entry-wise operation or a reduction"),
 		}
-		Op::SubM { a, b, out } => {
-			if a == b {
-				// noop
-			} else {
-				{
-					let (ga, go) = grad.matrices_mut_pair(a, out);
-					ga.add_assign(go);
-				}
-				{
-					let (gb, go) = grad.matrices_mut_pair(b, out);
-					gb.sub_assign(go);
-				}
-			}
-		}
-		Op::MatMul { a, b, out } => {
-			// grad_a += grad_out · val(b)^T
-			// grad_b += val(a)^T · grad_out
-			let val_a = pool.matrix(MVar(a));
-			let val_b = pool.matrix(MVar(b));
-			{
-				let (ga, go) = grad.matrices_mut_pair(a, out);
-				ga.gemm_bt(T::one(), go.as_view(), val_b.as_view(), T::one());
-			}
-			{
-				let (gb, go) = grad.matrices_mut_pair(b, out);
-				gb.gemm_at(T::one(), val_a.as_view(), go.as_view(), T::one());
-			}
-		}
+	}
 
-		// ── Matrix (unary) ───────────────────────────────────────────
-		Op::NegM { a, out } => {
-			let (ga, go) = grad.matrices_mut_pair(a, out);
-			ga.sub_assign(go);
-		}
-		Op::TransposeM { a, out } => {
-			let (ai, oi) = (a as usize, out as usize);
-			debug_assert_ne!(ai, oi);
-			if ai < oi {
-				let (left, right) = grad.matrices.split_at_mut(oi);
-				let go = &right[0];
-				let ga = &mut left[ai];
-				ga.add_transpose_of(T::one(), go);
-			} else {
-				let (left, right) = grad.matrices.split_at_mut(ai);
-				let go = &left[oi];
-				let ga = &mut right[0];
-				ga.add_transpose_of(T::one(), go);
-			}
-		}
-
-		// ── Matrix ← Scalar × Matrix ─────────────────────────────────
-		Op::ScaleM { s, m, out } => {
-			let go = grad.matrix(MVar(out));
-			let val_m = pool.matrix(MVar(m));
-			let dot_val = go.frobenius_dot(val_m);
-			let gs = grad.scalar_mut(SVar(s));
-			*gs += dot_val;
-			let val_s = pool.scalar(SVar(s));
-			let (gm, go) = grad.matrices_mut_pair(m, out);
-			gm.mat_axpy(val_s, go, T::one());
-		}
-
-		// ── Vector ← Matrix × Vector ─────────────────────────────────
-		Op::MatVec { m, v, out } => {
-			let val_m = pool.matrix(MVar(m));
-			let val_v = pool.vector(VVar(v));
-
-			// grad_v += M^T · grad_out
-			// Borrow grad.vectors for both go and gv via split_at_mut.
-			{
-				debug_assert_ne!(v, out);
-				let (vi, oi) = (v as usize, out as usize);
-				if vi < oi {
-					let (left, right) = grad.vectors.split_at_mut(oi);
-					let go = &right[0];
-					let gv = &mut left[vi];
-					val_m.mat_t_vec_axpy(T::one(), go, T::one(), gv);
-				} else {
-					let (left, right) = grad.vectors.split_at_mut(vi);
-					let go = &left[oi];
-					let gv = &mut right[0];
-					val_m.mat_t_vec_axpy(T::one(), go, T::one(), gv);
+	/// Products, transposes and traces.
+	fn linear_algebra(&mut self, operation: Operation) {
+		let (values, a, b) = (self.values, self.a, self.b);
+		match operation {
+			Operation::Trace => {
+				if self.active_a {
+					let (go, ga) = (self.go.scalar(), self.grads.matrix_mut(a));
+					for i in 0..ga.nrows() {
+						*ga.get_mut(i, i) += go;
+					}
 				}
 			}
-			// grad_m += grad_out ⊗ val(v)^T
-			// Borrow grad.vectors (immutable) and grad.matrices (mutable) independently.
-			{
-				let go = &grad.vectors[out as usize];
-				let gm = &mut grad.matrices[m as usize];
-				gm.ger(T::one(), go, val_v);
-			}
-		}
-
-		// ── Scalar ← Matrix (reductions) ─────────────────────────────
-		Op::TraceM { m, out } => {
-			// d/dm tr(M) = I  →  gm[i,i] += go
-			let go = grad.scalar(SVar(out));
-			let gm = grad.matrix_mut(MVar(m));
-			let n = gm.nrows().min(gm.ncols());
-			for i in 0..n {
-				*gm.get_mut(i, i) = *gm.get_mut(i, i) + go;
-			}
-		}
-		Op::FrobDotM { a, b, out } => {
-			let go = grad.scalar(SVar(out));
-			// grad_a += go * val(b)
-			let val_b = pool.matrix(MVar(b));
-			grad.matrix_mut(MVar(a)).mat_axpy(go, val_b, T::one());
-			// grad_b += go * val(a), the same slot when a == b: 2 go A.
-			let val_a = pool.matrix(MVar(a));
-			grad.matrix_mut(MVar(b)).mat_axpy(go, val_a, T::one());
-		}
-
-		// ── Fused operators ──────────────────────────────────────────
-		Op::LinearLayer { a, x, b, out } => {
-			// out = A·x + b
-			let val_a = pool.matrix(MVar(a));
-			let val_x = pool.vector(VVar(x));
-
-			// grad_b += grad_out
-			{
-				let (gb, go) = grad.vectors_mut_pair(b, out);
-				gb.add_assign(go);
-			}
-			// grad_x += A^T · grad_out (both in vectors arena)
-			{
-				debug_assert_ne!(x, out);
-				let (xi, oi) = (x as usize, out as usize);
-				if xi < oi {
-					let (left, right) = grad.vectors.split_at_mut(oi);
-					let go = &right[0];
-					let gx = &mut left[xi];
-					val_a.mat_t_vec_axpy(T::one(), go, T::one(), gx);
-				} else {
-					let (left, right) = grad.vectors.split_at_mut(xi);
-					let go = &left[oi];
-					let gx = &mut right[0];
-					val_a.mat_t_vec_axpy(T::one(), go, T::one(), gx);
+			Operation::Transpose => {
+				if self.active_a {
+					let go = self.go.matrix();
+					self.grads.matrix_mut(a).add_transpose_of(T::one(), go);
 				}
 			}
-			// grad_A += grad_out ⊗ val(x)^T (cross-arena: vectors read, matrices write)
-			{
-				let go = &grad.vectors[out as usize];
-				let ga = &mut grad.matrices[a as usize];
-				ga.ger(T::one(), go, val_x);
+			Operation::MatMul => {
+				// Y = AB: Ā += ȲBᵀ, B̄ += AᵀȲ.
+				let go = self.go.matrix();
+				if self.active_a {
+					let b = values.matrix_of(b).as_view();
+					self.grads
+						.matrix_mut(a)
+						.gemm_bt(T::one(), go.as_view(), b, T::one());
+				}
+				if self.active_b {
+					let a = values.matrix_of(a).as_view();
+					self.grads
+						.matrix_mut(b)
+						.gemm_at(T::one(), a, go.as_view(), T::one());
+				}
+			}
+			Operation::MatVec => {
+				// y = Ax: Ā += ȳxᵀ, x̄ += Aᵀȳ.
+				let go = self.go.vector();
+				if self.active_a {
+					self.grads
+						.matrix_mut(a)
+						.ger(T::one(), go, values.vector_of(b));
+				}
+				if self.active_b {
+					let gx = self.grads.vector_mut(b);
+					values
+						.matrix_of(a)
+						.mat_t_vec_axpy(T::one(), go, T::one(), gx);
+				}
+			}
+			Operation::MatTVec => {
+				// y = Aᵀx: Ā += xȳᵀ, x̄ += Aȳ.
+				let go = self.go.vector();
+				if self.active_a {
+					self.grads
+						.matrix_mut(a)
+						.ger(T::one(), values.vector_of(b), go);
+				}
+				if self.active_b {
+					let gx = self.grads.vector_mut(b);
+					values.matrix_of(a).mat_vec_axpy(T::one(), go, T::one(), gx);
+				}
+			}
+			Operation::Outer => {
+				// Y = uvᵀ: ū += Ȳv, v̄ += Ȳᵀu.
+				let go = self.go.matrix();
+				if self.active_a {
+					let gu = self.grads.vector_mut(a);
+					go.mat_vec_axpy(T::one(), values.vector_of(b), T::one(), gu);
+				}
+				if self.active_b {
+					let gv = self.grads.vector_mut(b);
+					go.mat_t_vec_axpy(T::one(), values.vector_of(a), T::one(), gv);
+				}
+			}
+			_ => unreachable!("an operation of linear algebra"),
+		}
+	}
+
+	/// Entries, rows, columns and their sums.
+	fn indexing(&mut self, operation: Operation) {
+		if !self.active_a {
+			return;
+		}
+		let a = self.a;
+		match operation {
+			Operation::Element(i) => *self.grads.vector_mut(a).get_mut(i) += self.go.scalar(),
+			Operation::MatrixElement(i, j) => {
+				*self.grads.matrix_mut(a).get_mut(i, j) += self.go.scalar();
+			}
+			Operation::Column(j) => {
+				let go = self.go.vector().as_slice();
+				add_slice(self.grads.matrix_mut(a).column_as_mut_slice(j), go);
+			}
+			Operation::Row(i) => {
+				let (go, ga) = (self.go.vector().as_slice(), self.grads.matrix_mut(a));
+				for (j, &g) in go.iter().enumerate() {
+					*ga.get_mut(i, j) += g;
+				}
+			}
+			Operation::ColumnSums => {
+				let (go, ga) = (self.go.vector().as_slice(), self.grads.matrix_mut(a));
+				for (j, &g) in go.iter().enumerate() {
+					for entry in ga.column_as_mut_slice(j) {
+						*entry += g;
+					}
+				}
+			}
+			Operation::RowSums => {
+				let (go, ga) = (self.go.vector().as_slice(), self.grads.matrix_mut(a));
+				for j in 0..ga.ncols() {
+					add_slice(ga.column_as_mut_slice(j), go);
+				}
+			}
+			_ => unreachable!("an operation of indexing"),
+		}
+	}
+}
+
+fn add_slice<T: RealScalar>(target: &mut [T], source: &[T]) {
+	for (t, &s) in target.iter_mut().zip(source) {
+		*t += s;
+	}
+}
+
+/// ā += c on every entry of `a`.
+fn add_constant<T: RealScalar, B: LinAlgBackend<T>>(grads: &mut BelowMut<'_, T, B>, a: Var, c: T) {
+	match a {
+		Var::Scalar(_) => *grads.scalar_mut(a) += c,
+		Var::Vector(_) => {
+			for entry in grads.vector_mut(a).as_mut_slice() {
+				*entry += c;
 			}
 		}
-		Op::QuadForm { x, a, ax, out } => {
-			// out = xᵀAx, ax = Ax (saved by the forward pass).
-			let go = grad.scalar(SVar(out));
-			let val_x = pool.vector(VVar(x));
-			let val_ax = pool.vector(VVar(ax));
+		Var::Matrix(_) => grads.matrix_mut(a).map_mut(|entry| entry + c),
+	}
+}
 
-			// grad_x += go·(A + Aᵀ)x: A need not be symmetric.
-			let gx = grad.vector_mut(VVar(x));
-			gx.axpy(go, val_ax, T::one());
-			pool.matrix(MVar(a)).mat_t_vec_axpy(go, val_x, T::one(), gx);
+/// t̄ += α s, for `s` and `t` of the same shape.
+fn axpy<T: RealScalar, B: LinAlgBackend<T>>(
+	values: &Pool<T, B>,
+	grads: &mut BelowMut<'_, T, B>,
+	alpha: T,
+	s: Var,
+	t: Var,
+) {
+	match t {
+		Var::Scalar(_) => *grads.scalar_mut(t) += alpha * values.scalar_of(s),
+		Var::Vector(_) => grads
+			.vector_mut(t)
+			.axpy(alpha, values.vector_of(s), T::one()),
+		Var::Matrix(_) => grads
+			.matrix_mut(t)
+			.mat_axpy(alpha, values.matrix_of(s), T::one()),
+	}
+}
 
-			// grad_A += go·xxᵀ
-			grad.matrix_mut(MVar(a)).ger(go, val_x, val_x);
+/// ā += ȳ ⊙ f′(a), for y = f(a) entry-wise.
+fn map<T: RealScalar, B: LinAlgBackend<T>>(
+	values: &Pool<T, B>,
+	grads: &mut BelowMut<'_, T, B>,
+	go: &OutRef<'_, T, B>,
+	f: Elementwise,
+	a: Var,
+	out: Var,
+) {
+	let apply = |ga: &mut [T], go: Column<'_, T>, x: Column<'_, T>, y: Column<'_, T>| {
+		for (i, ga) in ga.iter_mut().enumerate() {
+			*ga += go.get(i) * f.derivative(x.get(i), y.get(i));
+		}
+	};
+	match a {
+		Var::Scalar(_) => {
+			let (x, y) = (values.scalar_of(a), values.scalar_of(out));
+			*grads.scalar_mut(a) += go.scalar() * f.derivative(x, y);
+		}
+		Var::Vector(_) => apply(
+			grads.vector_mut(a).as_mut_slice(),
+			go.column(0),
+			values.column(a, 0),
+			values.column(out, 0),
+		),
+		Var::Matrix(_) => {
+			let ga = grads.matrix_mut(a);
+			for j in 0..ga.ncols() {
+				apply(
+					ga.column_as_mut_slice(j),
+					go.column(j),
+					values.column(a, j),
+					values.column(out, j),
+				);
+			}
+		}
+	}
+}
+
+/// The operand of a binary function being differentiated.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+	A,
+	B,
+}
+
+/// The contribution to the adjoint of operand `side` of y = f(a, b): ȳ ⊙
+/// ∂f/∂side, summed over the entries when that operand is a scalar
+/// broadcast to an array.
+fn zip<T: RealScalar, B: LinAlgBackend<T>>(
+	values: &Pool<T, B>,
+	grads: &mut BelowMut<'_, T, B>,
+	go: &OutRef<'_, T, B>,
+	f: Binary,
+	[a, b]: [Var; 2],
+	out: Var,
+	side: Side,
+) {
+	let target = if side == Side::A { a } else { b };
+	let partial = |i: usize, a: Column<'_, T>, b: Column<'_, T>, y: Column<'_, T>| {
+		let (a, b, y) = (a.get(i), b.get(i), y.get(i));
+		if side == Side::A {
+			f.partial_a(a, b)
+		} else {
+			f.partial_b(a, b, y)
+		}
+	};
+	// The columns of the output, and the number of entries in each.
+	let (columns, rows) = match values.shape(out) {
+		Shape::Scalar => (1, 1),
+		Shape::Vector(n) => (1, n),
+		Shape::Matrix(rows, cols) => (cols, rows),
+	};
+	match target {
+		Var::Scalar(_) => {
+			let mut total = T::zero();
+			for j in 0..columns {
+				let (ca, cb, cy, cg) = (
+					values.column(a, j),
+					values.column(b, j),
+					values.column(out, j),
+					go.column(j),
+				);
+				for i in 0..rows {
+					total += cg.get(i) * partial(i, ca, cb, cy);
+				}
+			}
+			*grads.scalar_mut(target) += total;
+		}
+		Var::Vector(_) => {
+			let gt = grads.vector_mut(target).as_mut_slice();
+			let (ca, cb, cy, cg) = (
+				values.column(a, 0),
+				values.column(b, 0),
+				values.column(out, 0),
+				go.column(0),
+			);
+			for (i, g) in gt.iter_mut().enumerate() {
+				*g += cg.get(i) * partial(i, ca, cb, cy);
+			}
+		}
+		Var::Matrix(_) => {
+			let gt = grads.matrix_mut(target);
+			for j in 0..columns {
+				let (ca, cb, cy, cg) = (
+					values.column(a, j),
+					values.column(b, j),
+					values.column(out, j),
+					go.column(j),
+				);
+				for (i, g) in gt.column_as_mut_slice(j).iter_mut().enumerate() {
+					*g += cg.get(i) * partial(i, ca, cb, cy);
+				}
+			}
 		}
 	}
 }
