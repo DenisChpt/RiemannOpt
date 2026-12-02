@@ -138,7 +138,7 @@ def test_rayleigh_quotient_is_minimised_by_an_eigenvector_of_the_smallest_eigenv
 ) -> None:
     eigenvalues = np.arange(1.0, 7.0)
     a = symmetric_with_spectrum(rng, eigenvalues)
-    result = minimise(ro.rayleigh_quotient(a), ro.sphere(6), unit_columns(rng.standard_normal(6)))
+    result = minimise(ro.rayleigh_quotient(a), ro.Sphere(6), unit_columns(rng.standard_normal(6)))
     assert result.value == pytest.approx(1.0, abs=ROUNDING)
     eigenvector = np.linalg.eigh(a)[1][:, 0]
     assert abs(result.point @ eigenvector) == pytest.approx(1.0, abs=ROUNDING)
@@ -149,7 +149,7 @@ def test_quadratic_cost_is_minimised_at_the_solution_of_the_linear_system(
 ) -> None:
     a = symmetric_with_spectrum(rng, np.arange(1.0, 7.0))
     b = rng.standard_normal(6)
-    result = minimise(ro.quadratic_cost(a, b, 0.7), ro.euclidean(6), rng.standard_normal(6))
+    result = minimise(ro.quadratic_cost(a, b, 0.7), ro.Euclidean(6), rng.standard_normal(6))
     solution = np.linalg.solve(a, -b)
     np.testing.assert_allclose(result.point, solution, atol=1e-9)
     assert result.value == pytest.approx(0.7 + b @ solution / 2, abs=ROUNDING)
@@ -157,12 +157,12 @@ def test_quadratic_cost_is_minimised_at_the_solution_of_the_linear_system(
 
 def test_rosenbrock_is_minimised_at_ones() -> None:
     x0 = np.array([-1.2, 1.0, -1.2, 1.0])
-    result = minimise(ro.rosenbrock(), ro.euclidean(4), x0)
+    result = minimise(ro.rosenbrock(), ro.Euclidean(4), x0)
     np.testing.assert_allclose(result.point, np.ones(4), atol=1e-9)
     assert result.value == pytest.approx(0.0, abs=ROUNDING)
 
 
-@pytest.mark.parametrize("factory", [ro.grassmann, ro.stiefel])
+@pytest.mark.parametrize("factory", [ro.Grassmann, ro.Stiefel])
 def test_brockett_cost_is_minimised_by_a_dominant_invariant_subspace(
     factory: Callable[[int, int], ro.Manifold], rng: np.random.Generator
 ) -> None:
@@ -180,7 +180,7 @@ def test_procrustes_is_minimised_by_the_polar_factor(rng: np.random.Generator) -
     a = orthonormal(rng, 5, 5)
     b = rng.standard_normal((5, 3))
     u, sigma, vt = np.linalg.svd(a.T @ b, full_matrices=False)
-    result = minimise(ro.procrustes(a, b), ro.stiefel(5, 3), orthonormal(rng, 5, 3))
+    result = minimise(ro.procrustes(a, b), ro.Stiefel(5, 3), orthonormal(rng, 5, 3))
     np.testing.assert_allclose(result.point, u @ vt, atol=1e-9)
     assert result.value == pytest.approx((3 + norm(b) ** 2) / 2 - sigma.sum(), abs=ROUNDING)
 
@@ -233,38 +233,38 @@ def test_invalid_data_raise_value_error(factory: Callable[[], ro.Problem], messa
     [
         (
             ro.rayleigh_quotient(np.eye(6)),
-            ro.sphere(5),
+            ro.Sphere(5),
             r"rayleigh_quotient\(A: \(6, 6\)\) is defined on points of shape \(6,\), "
-            r"but the points of sphere\(5\) have shape \(5,\)",
+            r"but the points of Sphere\(5\) have shape \(5,\)",
         ),
         (
             ro.rosenbrock(),
-            ro.euclidean(1),
+            ro.Euclidean(1),
             r"rosenbrock\(\) is defined on vectors of length at least 2, "
-            r"but the points of euclidean\(1\) have shape \(1,\)",
+            r"but the points of Euclidean\(1\) have shape \(1,\)",
         ),
         (
             ro.rosenbrock(),
-            ro.stiefel(4, 2),
+            ro.Stiefel(4, 2),
             r"rosenbrock\(\) is defined on vectors of length at least 2, "
-            r"but the points of stiefel\(4, 2\) have shape \(4, 2\)",
+            r"but the points of Stiefel\(4, 2\) have shape \(4, 2\)",
         ),
         (
             ro.brockett_cost(np.eye(5)),
-            ro.stiefel(4, 2),
+            ro.Stiefel(4, 2),
             r"brockett_cost\(A: \(5, 5\)\) is defined on matrices with 5 rows, "
-            r"but the points of stiefel\(4, 2\) have shape \(4, 2\)",
+            r"but the points of Stiefel\(4, 2\) have shape \(4, 2\)",
         ),
         (
             ro.brockett_cost(np.eye(4)),
-            ro.sphere(4),
-            r"is defined on matrices with 4 rows, but the points of sphere\(4\) have shape \(4,\)",
+            ro.Sphere(4),
+            r"is defined on matrices with 4 rows, but the points of Sphere\(4\) have shape \(4,\)",
         ),
         (
             ro.procrustes(np.ones((7, 5)), np.ones((7, 3))),
-            ro.stiefel(5, 2),
+            ro.Stiefel(5, 2),
             r"procrustes\(A: \(7, 5\), B: \(7, 3\)\) is defined on points of shape \(5, 3\), "
-            r"but the points of stiefel\(5, 2\) have shape \(5, 2\)",
+            r"but the points of Stiefel\(5, 2\) have shape \(5, 2\)",
         ),
     ],
     ids=["size", "too-short", "matrices", "rows", "vectors", "procrustes"],

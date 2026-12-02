@@ -11,56 +11,76 @@ _Array = NDArray[np.float64]
 __all__ = [
     "LBFGS",
     "SGD",
+    "SPD",
     "AdSession",
     "Adam",
     "ConjugateGradient",
+    "Euclidean",
+    "Grassmann",
+    "Hyperbolic",
     "JacobiPreconditioner",
     "LBFGSPreconditioner",
     "Manifold",
     "MatrixVar",
     "Newton",
+    "Oblique",
     "Preconditioner",
     "Problem",
     "ScalarVar",
     "Solver",
     "SolverResult",
+    "Sphere",
+    "Stiefel",
     "StoppingCriterion",
     "TrustRegion",
     "VectorVar",
     "brockett_cost",
     "disable_parallelism",
     "enable_parallelism",
-    "euclidean",
-    "grassmann",
-    "hyperbolic",
-    "oblique",
     "procrustes",
     "quadratic_cost",
     "rayleigh_quotient",
     "rosenbrock",
     "solve",
-    "spd",
-    "sphere",
-    "stiefel",
 ]
 
 # ── Manifolds ─────────────────────────────────────────────────────────
 
-@final
+@disjoint_base
 class Manifold:
     @property
-    def point_shape(self) -> tuple[int, ...]: ...
     def dimension(self) -> int: ...
-    def name(self) -> str: ...
+    @property
+    def point_shape(self) -> tuple[int, ...]: ...
     def random_point(self, seed: int | None = None) -> _Array: ...
 
-def sphere(n: int) -> Manifold: ...
-def euclidean(n: int) -> Manifold: ...
-def stiefel(n: int, p: int) -> Manifold: ...
-def grassmann(n: int, p: int) -> Manifold: ...
-def spd(n: int) -> Manifold: ...
-def hyperbolic(n: int, curvature: float = -1.0) -> Manifold: ...
-def oblique(n: int, p: int) -> Manifold: ...
+@final
+class Euclidean(Manifold):
+    def __new__(cls, n: int) -> Euclidean: ...
+
+@final
+class Sphere(Manifold):
+    def __new__(cls, n: int) -> Sphere: ...
+
+@final
+class Stiefel(Manifold):
+    def __new__(cls, n: int, p: int) -> Stiefel: ...
+
+@final
+class Grassmann(Manifold):
+    def __new__(cls, n: int, p: int) -> Grassmann: ...
+
+@final
+class Oblique(Manifold):
+    def __new__(cls, n: int, p: int) -> Oblique: ...
+
+@final
+class SPD(Manifold):
+    def __new__(cls, n: int) -> SPD: ...
+
+@final
+class Hyperbolic(Manifold):
+    def __new__(cls, n: int, curvature: float = -1.0) -> Hyperbolic: ...
 
 # ── Solvers ───────────────────────────────────────────────────────────
 

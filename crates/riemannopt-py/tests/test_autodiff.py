@@ -171,7 +171,7 @@ def test_vector_operations(
     problem = s.build_vector_problem(loss(s, s.input_vector(4)))
     # On ℝ⁴ the Riemannian gradient is the Euclidean one.
     x = rng.standard_normal(4)
-    value, gradient_norm = evaluate(problem, ro.euclidean(4), x)
+    value, gradient_norm = evaluate(problem, ro.Euclidean(4), x)
     assert value == pytest.approx(reference(x), rel=ROUNDING)
     expected = np.linalg.norm(finite_difference_gradient(reference, x))
     assert gradient_norm == pytest.approx(expected, rel=GRADIENT_TOLERANCE)
@@ -188,7 +188,7 @@ def test_matrix_operations(
     # The oblique manifold, a Riemannian submanifold of ℝ⁴ˣ³: its gradient
     # is the projection of the Euclidean one onto the tangent space.
     x = unit_columns(rng.standard_normal((4, 3)))
-    value, gradient_norm = evaluate(problem, ro.oblique(4, 3), x)
+    value, gradient_norm = evaluate(problem, ro.Oblique(4, 3), x)
     assert value == pytest.approx(reference(x), rel=ROUNDING)
     g = finite_difference_gradient(reference, x)
     expected = np.linalg.norm(g - x * np.sum(x * g, axis=0))
@@ -233,7 +233,7 @@ def test_the_problem_uses_the_given_loss_not_the_last_scalar_recorded() -> None:
     loss = s.quad_form(x, s.constant_matrix(A))
     s.norm_v(x)
     x0 = np.array([1.0, 2.0, 3.0, 4.0])
-    value, _ = evaluate(s.build_vector_problem(loss), ro.euclidean(4), x0)
+    value, _ = evaluate(s.build_vector_problem(loss), ro.Euclidean(4), x0)
     assert value == pytest.approx(x0 @ A @ x0, rel=ROUNDING)
 
 
@@ -247,7 +247,7 @@ def test_nodes_the_loss_does_not_depend_on_change_nothing() -> None:
         return s.build_vector_problem(s.quad_form(x, s.constant_matrix(A + A.T)))
 
     def solve(unused_nodes: bool) -> ro.SolverResult:
-        return ro.solve(ro.LBFGS(), problem(unused_nodes), ro.sphere(4), unit_columns(C))
+        return ro.solve(ro.LBFGS(), problem(unused_nodes), ro.Sphere(4), unit_columns(C))
 
     plain, pruned = solve(False), solve(True)
     np.testing.assert_array_equal(pruned.point, plain.point)
@@ -259,7 +259,7 @@ def test_constants_are_copied_when_recorded() -> None:
     s = ro.AdSession()
     loss = s.dot(s.input_vector(4), s.constant_vector(data))
     data[:] = 5.0
-    value, _ = evaluate(s.build_vector_problem(loss), ro.euclidean(4), np.ones(4))
+    value, _ = evaluate(s.build_vector_problem(loss), ro.Euclidean(4), np.ones(4))
     assert value == 4.0
 
 
@@ -267,7 +267,7 @@ def test_a_problem_outlives_its_session() -> None:
     s = ro.AdSession()
     problem = s.build_vector_problem(s.norm_sq_v(s.input_vector(4)))
     del s
-    value, _ = evaluate(problem, ro.euclidean(4), np.ones(4))
+    value, _ = evaluate(problem, ro.Euclidean(4), np.ones(4))
     assert value == 4.0
 
 
@@ -277,8 +277,8 @@ def test_a_session_builds_independent_problems() -> None:
     squared = s.build_vector_problem(s.norm_sq_v(x))
     summed = s.build_vector_problem(s.sum_v(x))
     x0 = np.arange(1.0, 5.0)
-    assert evaluate(squared, ro.euclidean(4), x0)[0] == 30.0
-    assert evaluate(summed, ro.euclidean(4), x0)[0] == 10.0
+    assert evaluate(squared, ro.Euclidean(4), x0)[0] == 30.0
+    assert evaluate(summed, ro.Euclidean(4), x0)[0] == 10.0
 
 
 def test_variable_shapes() -> None:
@@ -379,4 +379,4 @@ def test_a_recorded_problem_runs_only_on_its_input_shape() -> None:
     s = ro.AdSession()
     problem = s.build_vector_problem(s.norm_sq_v(s.input_vector(3)))
     with pytest.raises(ValueError, match=r"is defined on points of shape \(3,\)"):
-        ro.solve(ro.LBFGS(), problem, ro.sphere(4), unit_columns(np.ones(4)), stop_after(0))
+        ro.solve(ro.LBFGS(), problem, ro.Sphere(4), unit_columns(np.ones(4)), stop_after(0))

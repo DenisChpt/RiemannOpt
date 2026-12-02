@@ -36,13 +36,13 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 	m.add_function(wrap_pyfunction!(enable_parallelism, m)?)?;
 	// Manifold
 	m.add_class::<manifold::PyManifold>()?;
-	m.add_function(wrap_pyfunction!(manifold::sphere, m)?)?;
-	m.add_function(wrap_pyfunction!(manifold::stiefel, m)?)?;
-	m.add_function(wrap_pyfunction!(manifold::grassmann, m)?)?;
-	m.add_function(wrap_pyfunction!(manifold::euclidean, m)?)?;
-	m.add_function(wrap_pyfunction!(manifold::spd, m)?)?;
-	m.add_function(wrap_pyfunction!(manifold::hyperbolic, m)?)?;
-	m.add_function(wrap_pyfunction!(manifold::oblique, m)?)?;
+	m.add_class::<manifold::PyEuclidean>()?;
+	m.add_class::<manifold::PySphere>()?;
+	m.add_class::<manifold::PyStiefel>()?;
+	m.add_class::<manifold::PyGrassmann>()?;
+	m.add_class::<manifold::PyOblique>()?;
+	m.add_class::<manifold::PySpd>()?;
+	m.add_class::<manifold::PyHyperbolic>()?;
 
 	// Solvers
 	m.add_class::<solver::PySolver>()?;

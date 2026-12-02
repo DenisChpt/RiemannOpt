@@ -44,7 +44,7 @@ def test_matrices_of_any_layout_give_identical_results(
 
     def solve(a: Array, b: Array, x0: Array) -> Array:
         problem = ro.procrustes(a, b)
-        return ro.solve(ro.LBFGS(), problem, ro.stiefel(5, 3), x0, stop_after(10)).point
+        return ro.solve(ro.LBFGS(), problem, ro.Stiefel(5, 3), x0, stop_after(10)).point
 
     reference = solve(a, b, x0)
     np.testing.assert_array_equal(solve(layout(a), layout(b), layout(x0)), reference)
@@ -60,7 +60,7 @@ def test_vectors_of_any_layout_give_identical_results(
 
     def solve(b: Array, x0: Array) -> Array:
         problem = ro.quadratic_cost(a, b, 0.0)
-        return ro.solve(ro.LBFGS(), problem, ro.sphere(6), x0, stop_after(10)).point
+        return ro.solve(ro.LBFGS(), problem, ro.Sphere(6), x0, stop_after(10)).point
 
     reference = solve(b, x0)
     np.testing.assert_array_equal(solve(layout(b), layout(x0)), reference)
@@ -70,7 +70,7 @@ def test_the_initial_point_is_not_modified(rng: np.random.Generator) -> None:
     x0 = orthonormal(rng, 5, 2)
     copy = x0.copy()
     a = symmetric_with_spectrum(rng, np.arange(1.0, 6.0))
-    ro.solve(ro.LBFGS(), ro.brockett_cost(a), ro.stiefel(5, 2), x0, stop_after(10))
+    ro.solve(ro.LBFGS(), ro.brockett_cost(a), ro.Stiefel(5, 2), x0, stop_after(10))
     np.testing.assert_array_equal(x0, copy)
 
 
@@ -78,15 +78,15 @@ def test_the_initial_point_is_not_modified(rng: np.random.Generator) -> None:
     ("manifold", "point", "message"),
     [
         (
-            ro.sphere(6),
+            ro.Sphere(6),
             np.ones(5),
-            r"shape \(5,\), but the points of sphere\(6\) have shape \(6,\)",
+            r"shape \(5,\), but the points of Sphere\(6\) have shape \(6,\)",
         ),
-        (ro.sphere(6), np.ones((6, 1)), r"shape \(6, 1\), but the points of sphere\(6\)"),
-        (ro.stiefel(4, 2), np.ones(8), r"shape \(8,\), but the points of stiefel\(4, 2\)"),
-        (ro.stiefel(4, 2), np.ones((2, 4)), r"shape \(2, 4\), but the points of stiefel\(4, 2\)"),
-        (ro.stiefel(4, 2), np.ones((4, 2, 1)), r"shape \[4, 2, 1\], but the points of stiefel"),
-        (ro.euclidean(1), np.array(1.0), r"shape \[\], but the points of euclidean\(1\)"),
+        (ro.Sphere(6), np.ones((6, 1)), r"shape \(6, 1\), but the points of Sphere\(6\)"),
+        (ro.Stiefel(4, 2), np.ones(8), r"shape \(8,\), but the points of Stiefel\(4, 2\)"),
+        (ro.Stiefel(4, 2), np.ones((2, 4)), r"shape \(2, 4\), but the points of Stiefel\(4, 2\)"),
+        (ro.Stiefel(4, 2), np.ones((4, 2, 1)), r"shape \[4, 2, 1\], but the points of Stiefel"),
+        (ro.Euclidean(1), np.array(1.0), r"shape \[\], but the points of Euclidean\(1\)"),
     ],
     ids=["length", "column", "flat", "transposed", "3-D", "0-D"],
 )
@@ -100,14 +100,14 @@ def test_the_initial_point_must_have_the_shape_of_the_points(
 @pytest.mark.parametrize(
     ("manifold", "point", "name"),
     [
-        (ro.sphere(3), np.array([1.0, 1.0, 0.0]), "Sphere"),
-        (ro.stiefel(3, 2), np.ones((3, 2)), "Stiefel"),
-        (ro.grassmann(3, 2), 2 * np.eye(3)[:, :2], "Grassmann"),
-        (ro.oblique(3, 2), np.array([[1.0, 1.0], [0.0, 1.0], [0.0, 0.0]]), "Oblique"),
-        (ro.spd(2), np.array([[1.0, 0.0], [0.0, -1.0]]), "SPD"),
-        (ro.spd(2), np.array([[2.0, 1.0], [0.0, 2.0]]), "SPD"),
-        (ro.hyperbolic(2), np.array([1.0, 0.0]), "Hyperbolic"),
-        (ro.hyperbolic(2, curvature=-4.0), np.array([0.6, 0.0]), "Hyperbolic"),
+        (ro.Sphere(3), np.array([1.0, 1.0, 0.0]), "Sphere"),
+        (ro.Stiefel(3, 2), np.ones((3, 2)), "Stiefel"),
+        (ro.Grassmann(3, 2), 2 * np.eye(3)[:, :2], "Grassmann"),
+        (ro.Oblique(3, 2), np.array([[1.0, 1.0], [0.0, 1.0], [0.0, 0.0]]), "Oblique"),
+        (ro.SPD(2), np.array([[1.0, 0.0], [0.0, -1.0]]), "SPD"),
+        (ro.SPD(2), np.array([[2.0, 1.0], [0.0, 2.0]]), "SPD"),
+        (ro.Hyperbolic(2), np.array([1.0, 0.0]), "Hyperbolic"),
+        (ro.Hyperbolic(2, curvature=-4.0), np.array([0.6, 0.0]), "Hyperbolic"),
     ],
     ids=[
         "sphere",
@@ -133,6 +133,6 @@ def test_membership_is_checked_up_to_the_square_root_of_epsilon() -> None:
     # a modelling error.
     point = np.array([0.6, 0.8, 0.0])
     problem = ro.rayleigh_quotient(np.eye(3))
-    ro.solve(ro.LBFGS(), problem, ro.sphere(3), (1 + 1e-10) * point, stop_after(0))
+    ro.solve(ro.LBFGS(), problem, ro.Sphere(3), (1 + 1e-10) * point, stop_after(0))
     with pytest.raises(ValueError, match="does not lie on the Sphere manifold"):
-        ro.solve(ro.LBFGS(), problem, ro.sphere(3), (1 + 1e-6) * point, stop_after(0))
+        ro.solve(ro.LBFGS(), problem, ro.Sphere(3), (1 + 1e-6) * point, stop_after(0))

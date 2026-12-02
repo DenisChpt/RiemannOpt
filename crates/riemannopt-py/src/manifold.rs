@@ -1,6 +1,7 @@
 //! Manifolds exposed to Python.
 
 use numpy::PyReadonlyArrayDyn;
+use pyo3::PyClass;
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
 use rand::SeedableRng;
@@ -114,31 +115,30 @@ impl DynManifold {
 }
 
 // ════════════════════════════════════════════════════════════════════════
-//  Python class
+//  Python classes
 // ════════════════════════════════════════════════════════════════════════
 
-/// A Riemannian manifold, created by `sphere`, `stiefel`, `grassmann`,
-/// `euclidean`, `spd`, `hyperbolic` or `oblique`.
-#[pyclass(name = "Manifold", module = "riemannopt", frozen)]
+/// A Riemannian manifold, the search space of ``minimize``.
+///
+/// The manifolds are ``Euclidean``, ``Sphere``, ``Stiefel``, ``Grassmann``,
+/// ``Oblique``, ``SPD`` and ``Hyperbolic``. Their points are NumPy arrays of
+/// shape ``point_shape``.
+#[pyclass(name = "Manifold", module = "riemannopt", frozen, subclass)]
 pub struct PyManifold {
 	pub(crate) inner: DynManifold,
-	/// The call that created the manifold, such as `sphere(3)`.
+	/// The call that created the manifold, such as `Sphere(3)`.
 	pub(crate) description: String,
 }
 
 #[pymethods]
 impl PyManifold {
 	/// Intrinsic dimension of the manifold.
+	#[getter]
 	fn dimension(&self) -> usize {
 		with_manifold!(&self.inner, |m| m.dimension())
 	}
 
-	/// Name of the manifold.
-	fn name(&self) -> &str {
-		with_manifold!(&self.inner, |m| m.name())
-	}
-
-	/// Shape of the points, as a `NumPy` shape.
+	/// Shape of the points, as a NumPy shape.
 	#[getter]
 	fn point_shape<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
 		match self.inner.point_shape() {
@@ -161,115 +161,164 @@ impl PyManifold {
 		})
 	}
 
-	fn __repr__(&self) -> String {
-		format!(
-			"Manifold({}, dimension={})",
-			self.description,
-			self.dimension()
-		)
+	fn __repr__(&self) -> &str {
+		&self.description
 	}
 }
 
-const fn manifold(inner: DynManifold, description: String) -> PyManifold {
-	PyManifold { inner, description }
-}
-
-// ════════════════════════════════════════════════════════════════════════
-//  Factories
-// ════════════════════════════════════════════════════════════════════════
-
-/// The unit sphere of ℝⁿ, of dimension n − 1 (n ≥ 2).
-#[pyfunction]
-pub fn sphere(n: usize) -> PyResult<PyManifold> {
-	if n < 2 {
-		return Err(value_error(format!("sphere(n) needs n ≥ 2, got {n}")));
+impl PyManifold {
+	fn init<S>(inner: DynManifold, description: String) -> PyClassInitializer<S>
+	where
+		S: PyClass<BaseType = Self> + Default,
+	{
+		PyClassInitializer::from(Self { inner, description }).add_subclass(S::default())
 	}
-	Ok(manifold(
-		DynManifold::Sphere(Sphere::new(n)),
-		format!("sphere({n})"),
-	))
 }
 
 /// Euclidean space ℝⁿ (n ≥ 1).
-#[pyfunction]
-pub fn euclidean(n: usize) -> PyResult<PyManifold> {
-	if n < 1 {
-		return Err(value_error("euclidean(n) needs n ≥ 1, got 0"));
+#[pyclass(name = "Euclidean", module = "riemannopt", frozen, extends = PyManifold)]
+#[derive(Default)]
+pub struct PyEuclidean;
+
+#[pymethods]
+impl PyEuclidean {
+	#[new]
+	fn new(n: usize) -> PyResult<PyClassInitializer<Self>> {
+		if n < 1 {
+			return Err(value_error("Euclidean(n) needs n ≥ 1, got 0"));
+		}
+		Ok(PyManifold::init(
+			DynManifold::Euclidean(Euclidean::new(n)),
+			format!("Euclidean({n})"),
+		))
 	}
-	Ok(manifold(
-		DynManifold::Euclidean(Euclidean::new(n)),
-		format!("euclidean({n})"),
-	))
+}
+
+/// The unit sphere of ℝⁿ, of dimension n − 1 (n ≥ 2).
+#[pyclass(name = "Sphere", module = "riemannopt", frozen, extends = PyManifold)]
+#[derive(Default)]
+pub struct PySphere;
+
+#[pymethods]
+impl PySphere {
+	#[new]
+	fn new(n: usize) -> PyResult<PyClassInitializer<Self>> {
+		if n < 2 {
+			return Err(value_error(format!("Sphere(n) needs n ≥ 2, got {n}")));
+		}
+		Ok(PyManifold::init(
+			DynManifold::Sphere(Sphere::new(n)),
+			format!("Sphere({n})"),
+		))
+	}
 }
 
 /// The n×p matrices with orthonormal columns (1 ≤ p ≤ n).
-#[pyfunction]
-pub fn stiefel(n: usize, p: usize) -> PyResult<PyManifold> {
-	if p < 1 || p > n {
-		return Err(value_error(format!(
-			"stiefel(n, p) needs 1 ≤ p ≤ n, got n={n}, p={p}"
-		)));
+#[pyclass(name = "Stiefel", module = "riemannopt", frozen, extends = PyManifold)]
+#[derive(Default)]
+pub struct PyStiefel;
+
+#[pymethods]
+impl PyStiefel {
+	#[new]
+	fn new(n: usize, p: usize) -> PyResult<PyClassInitializer<Self>> {
+		if p < 1 || p > n {
+			return Err(value_error(format!(
+				"Stiefel(n, p) needs 1 ≤ p ≤ n, got n={n}, p={p}"
+			)));
+		}
+		Ok(PyManifold::init(
+			DynManifold::Stiefel(Stiefel::new(n, p)),
+			format!("Stiefel({n}, {p})"),
+		))
 	}
-	Ok(manifold(
-		DynManifold::Stiefel(Stiefel::new(n, p)),
-		format!("stiefel({n}, {p})"),
-	))
 }
 
 /// The p-dimensional subspaces of ℝⁿ (1 ≤ p < n), represented by n×p
 /// matrices with orthonormal columns.
-#[pyfunction]
-pub fn grassmann(n: usize, p: usize) -> PyResult<PyManifold> {
-	if p < 1 || p >= n {
-		return Err(value_error(format!(
-			"grassmann(n, p) needs 1 ≤ p < n, got n={n}, p={p}"
-		)));
+#[pyclass(name = "Grassmann", module = "riemannopt", frozen, extends = PyManifold)]
+#[derive(Default)]
+pub struct PyGrassmann;
+
+#[pymethods]
+impl PyGrassmann {
+	#[new]
+	fn new(n: usize, p: usize) -> PyResult<PyClassInitializer<Self>> {
+		if p < 1 || p >= n {
+			return Err(value_error(format!(
+				"Grassmann(n, p) needs 1 ≤ p < n, got n={n}, p={p}"
+			)));
+		}
+		Ok(PyManifold::init(
+			DynManifold::Grassmann(Grassmann::new(n, p)),
+			format!("Grassmann({n}, {p})"),
+		))
 	}
-	Ok(manifold(
-		DynManifold::Grassmann(Grassmann::new(n, p)),
-		format!("grassmann({n}, {p})"),
-	))
+}
+
+/// The n×p matrices with unit-norm columns (n ≥ 2, p ≥ 1).
+#[pyclass(name = "Oblique", module = "riemannopt", frozen, extends = PyManifold)]
+#[derive(Default)]
+pub struct PyOblique;
+
+#[pymethods]
+impl PyOblique {
+	#[new]
+	fn new(n: usize, p: usize) -> PyResult<PyClassInitializer<Self>> {
+		if n < 2 || p < 1 {
+			return Err(value_error(format!(
+				"Oblique(n, p) needs n ≥ 2 and p ≥ 1, got n={n}, p={p}"
+			)));
+		}
+		Ok(PyManifold::init(
+			DynManifold::Oblique(Oblique::new(n, p)),
+			format!("Oblique({n}, {p})"),
+		))
+	}
 }
 
 /// The n×n symmetric positive definite matrices with the affine-invariant
 /// metric (n ≥ 1).
-#[pyfunction]
-pub fn spd(n: usize) -> PyResult<PyManifold> {
-	if n < 1 {
-		return Err(value_error("spd(n) needs n ≥ 1, got 0"));
+#[pyclass(name = "SPD", module = "riemannopt", frozen, extends = PyManifold)]
+#[derive(Default)]
+pub struct PySpd;
+
+#[pymethods]
+impl PySpd {
+	#[new]
+	fn new(n: usize) -> PyResult<PyClassInitializer<Self>> {
+		if n < 1 {
+			return Err(value_error("SPD(n) needs n ≥ 1, got 0"));
+		}
+		Ok(PyManifold::init(
+			DynManifold::Spd(SPD::new(n)),
+			format!("SPD({n})"),
+		))
 	}
-	Ok(manifold(DynManifold::Spd(SPD::new(n)), format!("spd({n})")))
 }
 
 /// The Poincaré ball model of n-dimensional hyperbolic space with the
-/// given negative curvature.
-#[pyfunction]
-#[pyo3(signature = (n, curvature=-1.0), text_signature = "(n, curvature=-1.0)")]
-pub fn hyperbolic(py: Python<'_>, n: usize, curvature: f64) -> PyResult<PyManifold> {
-	if n < 1 {
-		return Err(value_error("hyperbolic(n) needs n ≥ 1, got 0"));
-	}
-	if !(curvature < 0.0 && curvature.is_finite()) {
-		return Err(value_error(format!(
-			"the curvature must be negative and finite, got {curvature}"
-		)));
-	}
-	Ok(manifold(
-		DynManifold::Hyperbolic(Hyperbolic::with_curvature(n, curvature)),
-		format!("hyperbolic({n}, curvature={})", float_repr(py, curvature)?),
-	))
-}
+/// given negative curvature (n ≥ 1).
+#[pyclass(name = "Hyperbolic", module = "riemannopt", frozen, extends = PyManifold)]
+#[derive(Default)]
+pub struct PyHyperbolic;
 
-/// The n×p matrices with unit-norm columns (n ≥ 2, p ≥ 1).
-#[pyfunction]
-pub fn oblique(n: usize, p: usize) -> PyResult<PyManifold> {
-	if n < 2 || p < 1 {
-		return Err(value_error(format!(
-			"oblique(n, p) needs n ≥ 2 and p ≥ 1, got n={n}, p={p}"
-		)));
+#[pymethods]
+impl PyHyperbolic {
+	#[new]
+	#[pyo3(signature = (n, curvature=-1.0), text_signature = "(n, curvature=-1.0)")]
+	fn new(py: Python<'_>, n: usize, curvature: f64) -> PyResult<PyClassInitializer<Self>> {
+		if n < 1 {
+			return Err(value_error("Hyperbolic(n) needs n ≥ 1, got 0"));
+		}
+		if !(curvature < 0.0 && curvature.is_finite()) {
+			return Err(value_error(format!(
+				"the curvature must be negative and finite, got {curvature}"
+			)));
+		}
+		Ok(PyManifold::init(
+			DynManifold::Hyperbolic(Hyperbolic::with_curvature(n, curvature)),
+			format!("Hyperbolic({n}, curvature={})", float_repr(py, curvature)?),
+		))
 	}
-	Ok(manifold(
-		DynManifold::Oblique(Oblique::new(n, p)),
-		format!("oblique({n}, {p})"),
-	))
 }

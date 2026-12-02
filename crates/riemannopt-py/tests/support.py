@@ -112,8 +112,8 @@ class Model:
 def euclidean(n: int) -> Model:
     """ℝⁿ."""
     return Model(
-        call=f"euclidean({n})",
-        manifold=ro.euclidean(n),
+        call=f"Euclidean({n})",
+        manifold=ro.Euclidean(n),
         name="Euclidean",
         dimension=n,
         shape=(n,),
@@ -126,8 +126,8 @@ def euclidean(n: int) -> Model:
 def sphere(n: int) -> Model:
     """The unit sphere of ℝⁿ; grad f = (I − xxᵀ)∇f."""
     return Model(
-        call=f"sphere({n})",
-        manifold=ro.sphere(n),
+        call=f"Sphere({n})",
+        manifold=ro.Sphere(n),
         name="Sphere",
         dimension=n - 1,
         shape=(n,),
@@ -149,8 +149,8 @@ def hyperbolic(n: int, curvature: float = -1.0) -> Model:
         return 0.6 / sqrt(c) * unit_columns(rng.standard_normal(n))
 
     return Model(
-        call=f"hyperbolic({n}, curvature={curvature!r})",
-        manifold=ro.hyperbolic(n, curvature=curvature),
+        call=f"Hyperbolic({n}, curvature={curvature!r})",
+        manifold=ro.Hyperbolic(n, curvature=curvature),
         name="Hyperbolic",
         dimension=n,
         shape=(n,),
@@ -168,8 +168,8 @@ def stiefel(n: int, p: int) -> Model:
         return norm(g - x @ (s + s.T) / 2)
 
     return Model(
-        call=f"stiefel({n}, {p})",
-        manifold=ro.stiefel(n, p),
+        call=f"Stiefel({n}, {p})",
+        manifold=ro.Stiefel(n, p),
         name="Stiefel",
         dimension=n * p - p * (p + 1) // 2,
         shape=(n, p),
@@ -182,8 +182,8 @@ def stiefel(n: int, p: int) -> Model:
 def grassmann(n: int, p: int) -> Model:
     """p-dimensional subspaces of ℝⁿ, as orthonormal bases; grad f = (I − XXᵀ)∇f."""
     return Model(
-        call=f"grassmann({n}, {p})",
-        manifold=ro.grassmann(n, p),
+        call=f"Grassmann({n}, {p})",
+        manifold=ro.Grassmann(n, p),
         name="Grassmann",
         dimension=p * (n - p),
         shape=(n, p),
@@ -196,8 +196,8 @@ def grassmann(n: int, p: int) -> Model:
 def oblique(n: int, p: int) -> Model:
     """n×p matrices with unit columns; column j of grad f is (I − xⱼxⱼᵀ)(∇f)ⱼ."""
     return Model(
-        call=f"oblique({n}, {p})",
-        manifold=ro.oblique(n, p),
+        call=f"Oblique({n}, {p})",
+        manifold=ro.Oblique(n, p),
         name="Oblique",
         dimension=(n - 1) * p,
         shape=(n, p),
@@ -227,8 +227,8 @@ def spd(n: int) -> Model:
         return sqrt(float(np.trace(s @ p @ s @ p)))
 
     return Model(
-        call=f"spd({n})",
-        manifold=ro.spd(n),
+        call=f"SPD({n})",
+        manifold=ro.SPD(n),
         name="SPD",
         dimension=n * (n + 1) // 2,
         shape=(n, n),

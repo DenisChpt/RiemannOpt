@@ -1,4 +1,4 @@
-"""Manifold factories: validation, description and random points."""
+"""Manifolds: validation, description and random points."""
 
 from collections.abc import Callable
 
@@ -13,7 +13,7 @@ MODELS = pytest.mark.parametrize("model", VECTOR_MODELS + MATRIX_MODELS, ids=str
 
 @MODELS
 def test_dimension(model: Model) -> None:
-    assert model.manifold.dimension() == model.dimension
+    assert model.manifold.dimension == model.dimension
 
 
 @MODELS
@@ -22,13 +22,15 @@ def test_point_shape(model: Model) -> None:
 
 
 @MODELS
-def test_name(model: Model) -> None:
-    assert model.manifold.name() == model.name
+def test_manifolds_are_instances_of_their_class(model: Model) -> None:
+    assert isinstance(model.manifold, ro.Manifold)
+    assert type(model.manifold).__name__ == model.name
 
 
 @MODELS
-def test_repr_shows_the_call_and_the_dimension(model: Model) -> None:
-    assert repr(model.manifold) == f"Manifold({model.call}, dimension={model.dimension})"
+def test_repr_is_the_call_that_created_the_manifold(model: Model) -> None:
+    assert repr(model.manifold) == model.call
+    assert repr(eval(model.call, vars(ro))) == model.call
 
 
 @MODELS
@@ -61,63 +63,63 @@ def test_random_points_without_a_seed_differ(model: Model) -> None:
 @pytest.mark.parametrize(
     ("factory", "message"),
     [
-        pytest.param(lambda: ro.sphere(1), r"sphere\(n\) needs n ≥ 2, got 1", id="sphere(1)"),
+        pytest.param(lambda: ro.Sphere(1), r"Sphere\(n\) needs n ≥ 2, got 1", id="Sphere(1)"),
         pytest.param(
-            lambda: ro.euclidean(0), r"euclidean\(n\) needs n ≥ 1, got 0", id="euclidean(0)"
+            lambda: ro.Euclidean(0), r"Euclidean\(n\) needs n ≥ 1, got 0", id="Euclidean(0)"
         ),
         pytest.param(
-            lambda: ro.stiefel(2, 3),
-            r"stiefel\(n, p\) needs 1 ≤ p ≤ n, got n=2, p=3",
-            id="stiefel(2, 3)",
+            lambda: ro.Stiefel(2, 3),
+            r"Stiefel\(n, p\) needs 1 ≤ p ≤ n, got n=2, p=3",
+            id="Stiefel(2, 3)",
         ),
         pytest.param(
-            lambda: ro.stiefel(3, 0),
-            r"stiefel\(n, p\) needs 1 ≤ p ≤ n, got n=3, p=0",
-            id="stiefel(3, 0)",
+            lambda: ro.Stiefel(3, 0),
+            r"Stiefel\(n, p\) needs 1 ≤ p ≤ n, got n=3, p=0",
+            id="Stiefel(3, 0)",
         ),
         pytest.param(
-            lambda: ro.grassmann(3, 3),
-            r"grassmann\(n, p\) needs 1 ≤ p < n, got n=3, p=3",
-            id="grassmann(3, 3)",
+            lambda: ro.Grassmann(3, 3),
+            r"Grassmann\(n, p\) needs 1 ≤ p < n, got n=3, p=3",
+            id="Grassmann(3, 3)",
         ),
         pytest.param(
-            lambda: ro.grassmann(3, 0),
-            r"grassmann\(n, p\) needs 1 ≤ p < n, got n=3, p=0",
-            id="grassmann(3, 0)",
+            lambda: ro.Grassmann(3, 0),
+            r"Grassmann\(n, p\) needs 1 ≤ p < n, got n=3, p=0",
+            id="Grassmann(3, 0)",
         ),
-        pytest.param(lambda: ro.spd(0), r"spd\(n\) needs n ≥ 1, got 0", id="spd(0)"),
+        pytest.param(lambda: ro.SPD(0), r"SPD\(n\) needs n ≥ 1, got 0", id="SPD(0)"),
         pytest.param(
-            lambda: ro.hyperbolic(0), r"hyperbolic\(n\) needs n ≥ 1, got 0", id="hyperbolic(0)"
+            lambda: ro.Hyperbolic(0), r"Hyperbolic\(n\) needs n ≥ 1, got 0", id="Hyperbolic(0)"
         ),
         pytest.param(
-            lambda: ro.hyperbolic(3, curvature=0.0),
+            lambda: ro.Hyperbolic(3, curvature=0.0),
             "the curvature must be negative and finite",
-            id="hyperbolic(3, curvature=0.0)",
+            id="Hyperbolic(3, curvature=0.0)",
         ),
         pytest.param(
-            lambda: ro.hyperbolic(3, curvature=0.5),
+            lambda: ro.Hyperbolic(3, curvature=0.5),
             "the curvature must be negative and finite",
-            id="hyperbolic(3, curvature=0.5)",
+            id="Hyperbolic(3, curvature=0.5)",
         ),
         pytest.param(
-            lambda: ro.hyperbolic(3, curvature=-np.inf),
+            lambda: ro.Hyperbolic(3, curvature=-np.inf),
             "the curvature must be negative and finite",
-            id="hyperbolic(3, curvature=-np.inf)",
+            id="Hyperbolic(3, curvature=-np.inf)",
         ),
         pytest.param(
-            lambda: ro.hyperbolic(3, curvature=np.nan),
+            lambda: ro.Hyperbolic(3, curvature=np.nan),
             "the curvature must be negative and finite",
-            id="hyperbolic(3, curvature=np.nan)",
+            id="Hyperbolic(3, curvature=np.nan)",
         ),
         pytest.param(
-            lambda: ro.oblique(1, 2),
-            r"oblique\(n, p\) needs n ≥ 2 and p ≥ 1, got n=1, p=2",
-            id="oblique(1, 2)",
+            lambda: ro.Oblique(1, 2),
+            r"Oblique\(n, p\) needs n ≥ 2 and p ≥ 1, got n=1, p=2",
+            id="Oblique(1, 2)",
         ),
         pytest.param(
-            lambda: ro.oblique(3, 0),
-            r"oblique\(n, p\) needs n ≥ 2 and p ≥ 1, got n=3, p=0",
-            id="oblique(3, 0)",
+            lambda: ro.Oblique(3, 0),
+            r"Oblique\(n, p\) needs n ≥ 2 and p ≥ 1, got n=3, p=0",
+            id="Oblique(3, 0)",
         ),
     ],
 )
