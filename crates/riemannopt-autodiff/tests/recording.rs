@@ -228,6 +228,7 @@ fn operations_are_found_by_their_names() {
 		.chain(Binary::ALL.into_iter().map(Operation::Binary))
 		.chain(unparameterised)
 		.collect();
+	assert_eq!(Operation::named().collect::<Vec<_>>(), operations);
 	let mut names = HashSet::new();
 	for operation in operations {
 		assert!(

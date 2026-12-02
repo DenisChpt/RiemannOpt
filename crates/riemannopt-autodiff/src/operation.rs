@@ -366,16 +366,22 @@ impl Operation {
 		}
 	}
 
-	/// The operation named `name`, among the entry-wise functions and the
-	/// operations without parameters: [`Self::Element`],
-	/// [`Self::MatrixElement`], [`Self::Column`] and [`Self::Row`], which
-	/// take indices, are not found by name.
+	/// The operations found by their names: the entry-wise functions and
+	/// the operations without parameters. [`Self::Element`],
+	/// [`Self::MatrixElement`], [`Self::Column`] and [`Self::Row`] take
+	/// indices, and are not.
+	pub fn named() -> impl Iterator<Item = Self> {
+		Elementwise::ALL
+			.into_iter()
+			.map(Self::Elementwise)
+			.chain(Binary::ALL.into_iter().map(Self::Binary))
+			.chain(UNPARAMETERISED)
+	}
+
+	/// The operation named `name`, among [`Self::named`].
 	#[must_use]
 	pub fn from_name(name: &str) -> Option<Self> {
-		Elementwise::from_name(name)
-			.map(Self::Elementwise)
-			.or_else(|| Binary::from_name(name).map(Self::Binary))
-			.or_else(|| UNPARAMETERISED.into_iter().find(|op| op.name() == name))
+		Self::named().find(|op| op.name() == name)
 	}
 
 	/// The shape of the result for operands of the given shapes.
