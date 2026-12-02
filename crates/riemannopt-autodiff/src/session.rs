@@ -183,12 +183,19 @@ impl<T: RealScalar, B: LinAlgBackend<T>> AdSession<T, B> {
 	/// these numbers, kinds or shapes; nothing is recorded then.
 	#[track_caller]
 	pub fn apply(&mut self, operation: Operation, operands: &[Var]) -> Result<Var, ShapeError> {
+		if operands.len() != operation.arity() {
+			return Err(ShapeError::Arity {
+				operation,
+				expected: operation.arity(),
+				given: operands.len(),
+			});
+		}
 		let mut shapes = [Shape::Scalar; 2];
 		for (shape, &var) in shapes.iter_mut().zip(operands) {
 			self.check(var);
 			*shape = self.values.shape(var);
 		}
-		let out = operation.output_shape(&shapes[..operands.len().min(2)])?;
+		let out = operation.output_shape(&shapes[..operands.len()])?;
 		let active = operands.iter().any(|&var| self.activity.is_active(var));
 		let out = self.slot(out, active);
 		self.instructions.push(Instruction {

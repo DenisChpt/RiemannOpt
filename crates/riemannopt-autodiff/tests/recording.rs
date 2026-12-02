@@ -111,7 +111,13 @@ fn apply_reports_shape_errors_and_records_nothing() {
 	let m34 = s.input(Shape::Matrix(3, 4));
 	let cases = [
 		(Operation::Sum, vec![v3, v4], "sum takes 1 operand, got 2"),
+		(Operation::Sum, vec![], "sum takes 1 operand, got 0"),
 		(Operation::Dot, vec![v3], "dot takes 2 operands, got 1"),
+		(
+			Operation::Dot,
+			vec![v3, v3, v3],
+			"dot takes 2 operands, got 3",
+		),
 		(
 			Operation::Trace,
 			vec![v3],
