@@ -11,7 +11,7 @@ import pytest
 from numpy.typing import ArrayLike
 
 import riemannopt as ro
-from support import Array, orthonormal, stop_after, symmetric_with_spectrum, unit_columns
+from support import Array, iterate, orthonormal, symmetric_with_spectrum, unit_columns
 
 
 def strided(a: Array) -> Array:
@@ -45,7 +45,7 @@ def test_matrices_of_any_layout_give_identical_results(
 
     def solve(a: Array, b: Array, x0: Array) -> Array:
         problem = ro.problems.OrthogonalProcrustes(a, b)
-        return ro.solve(ro.LBFGS(), problem, ro.Stiefel(5, 3), x0, stop_after(10)).point
+        return iterate(ro.LBFGS(), problem, ro.Stiefel(5, 3), x0, 10)
 
     reference = solve(a, b, x0)
     np.testing.assert_array_equal(solve(layout(a), layout(b), layout(x0)), reference)
@@ -61,7 +61,7 @@ def test_vectors_of_any_layout_give_identical_results(
 
     def solve(b: Array, x0: Array) -> Array:
         problem = ro.problems.QuadraticCost(a, b, 0.0)
-        return ro.solve(ro.LBFGS(), problem, ro.Sphere(6), x0, stop_after(10)).point
+        return iterate(ro.LBFGS(), problem, ro.Sphere(6), x0, 10)
 
     reference = solve(b, x0)
     np.testing.assert_array_equal(solve(layout(b), layout(x0)), reference)
@@ -83,16 +83,24 @@ def test_problem_data_may_be_any_array_like(
 
     def solve(a: ArrayLike, b: ArrayLike) -> Array:
         problem = ro.problems.QuadraticCost(a, b)
-        return ro.solve(ro.LBFGS(), problem, ro.Sphere(4), x0, stop_after(10)).point
+        return iterate(ro.LBFGS(), problem, ro.Sphere(4), x0, 10)
 
     np.testing.assert_array_equal(solve(convert(a), convert(b)), solve(a, b))
+
+
+def test_the_initial_point_may_be_any_array_like() -> None:
+    problem = ro.problems.RayleighQuotient(np.diag([1.0, 2.0, 3.0]))
+    for x0 in ([0, 1, 0], np.array([0, 1, 0]), np.array([0, 1, 0], dtype=np.float32)):
+        result = ro.minimize(problem, ro.Sphere(3), x0, max_iterations=0, gradient_tolerance=None)
+        np.testing.assert_array_equal(result.point, [0.0, 1.0, 0.0])
+        assert result.value == 2.0
 
 
 def test_the_initial_point_is_not_modified(rng: np.random.Generator) -> None:
     x0 = orthonormal(rng, 5, 2)
     copy = x0.copy()
     a = symmetric_with_spectrum(rng, np.arange(1.0, 6.0))
-    ro.solve(ro.LBFGS(), ro.problems.BrockettCost(a), ro.Stiefel(5, 2), x0, stop_after(10))
+    iterate(ro.LBFGS(), ro.problems.BrockettCost(a), ro.Stiefel(5, 2), x0, 10)
     np.testing.assert_array_equal(x0, copy)
 
 
@@ -115,8 +123,8 @@ def test_the_initial_point_is_not_modified(rng: np.random.Generator) -> None:
 def test_the_initial_point_must_have_the_shape_of_the_points(
     manifold: ro.Manifold, point: Array, message: str
 ) -> None:
-    with pytest.raises(ValueError, match=f"initial_point has {message}"):
-        ro.solve(ro.LBFGS(), ro.problems.Rosenbrock(), manifold, point, stop_after(0))
+    with pytest.raises(ValueError, match=f"x0 has {message}"):
+        ro.minimize(ro.problems.Rosenbrock(), manifold, point, max_iterations=0)
 
 
 @pytest.mark.parametrize(
@@ -151,7 +159,7 @@ def test_the_initial_point_must_lie_on_the_manifold(
         else ro.problems.BrockettCost(np.eye(point.shape[0]))
     )
     with pytest.raises(ValueError, match=f"the point does not lie on the {name} manifold"):
-        ro.solve(ro.LBFGS(), problem, manifold, point, stop_after(0))
+        ro.minimize(problem, manifold, point, max_iterations=0)
 
 
 def test_membership_is_checked_up_to_the_square_root_of_epsilon() -> None:
@@ -159,6 +167,6 @@ def test_membership_is_checked_up_to_the_square_root_of_epsilon() -> None:
     # a modelling error.
     point = np.array([0.6, 0.8, 0.0])
     problem = ro.problems.RayleighQuotient(np.eye(3))
-    ro.solve(ro.LBFGS(), problem, ro.Sphere(3), (1 + 1e-10) * point, stop_after(0))
+    ro.minimize(problem, ro.Sphere(3), (1 + 1e-10) * point, max_iterations=0)
     with pytest.raises(ValueError, match="does not lie on the Sphere manifold"):
-        ro.solve(ro.LBFGS(), problem, ro.Sphere(3), (1 + 1e-6) * point, stop_after(0))
+        ro.minimize(problem, ro.Sphere(3), (1 + 1e-6) * point, max_iterations=0)

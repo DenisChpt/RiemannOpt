@@ -28,12 +28,12 @@ from riemannopt._native import (
     SolverResult,
     Sphere,
     Stiefel,
-    StoppingCriterion,
+    TerminationReason,
     TrustRegion,
     VectorVar,
     disable_parallelism,
     enable_parallelism,
-    solve,
+    minimize,
 )
 
 __all__ = [
@@ -59,11 +59,11 @@ __all__ = [
     "SolverResult",
     "Sphere",
     "Stiefel",
-    "StoppingCriterion",
+    "TerminationReason",
     "TrustRegion",
     "VectorVar",
     "disable_parallelism",
     "enable_parallelism",
+    "minimize",
     "problems",
-    "solve",
 ]

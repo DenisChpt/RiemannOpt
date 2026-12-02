@@ -29,14 +29,9 @@ an error of order one.
 # ── Solves ────────────────────────────────────────────────────────────
 
 
-def stop_after(iterations: int) -> ro.StoppingCriterion:
-    """The criterion that stops after `iterations` iterations, and only then."""
-    return ro.StoppingCriterion(max_iterations=iterations, gradient_tolerance=None)
-
-
 def evaluate(problem: ro.Problem, manifold: ro.Manifold, point: Array) -> tuple[float, float]:
     """f(x) and ‖grad f(x)‖ₓ, as reported by a solve stopped before its first iteration."""
-    result = ro.solve(ro.LBFGS(), problem, manifold, point, stop_after(0))
+    result = ro.minimize(problem, manifold, point, max_iterations=0, gradient_tolerance=None)
     assert result.iterations == 0
     assert result.gradient_norm is not None
     return result.value, result.gradient_norm
@@ -51,8 +46,14 @@ def iterate(
     preconditioner: ro.Preconditioner | None = None,
 ) -> Array:
     """The iterate reached after exactly `iterations` iterations of `solver`."""
-    result = ro.solve(
-        solver, problem, manifold, point, stop_after(iterations), preconditioner=preconditioner
+    result = ro.minimize(
+        problem,
+        manifold,
+        point,
+        solver=solver,
+        preconditioner=preconditioner,
+        max_iterations=iterations,
+        gradient_tolerance=None,
     )
     assert result.iterations == iterations
     return result.point

@@ -1,7 +1,7 @@
 //! Python bindings of `RiemannOpt`.
 //!
 //! Every argument is validated when it crosses the boundary and raises
-//! `ValueError` if invalid; `solve` then releases the GIL for the whole
+//! `ValueError` if invalid; `minimize` then releases the GIL for the whole
 //! optimisation, which runs in Rust (cost functions recorded with an
 //! `AdSession` included).
 
@@ -9,13 +9,12 @@ use pyo3::prelude::*;
 
 mod autodiff;
 mod convert;
-mod dispatch;
 mod manifold;
+mod minimize;
 mod preconditioner;
 mod problem;
 mod result;
 mod solver;
-mod stopping;
 
 /// Runs every linear algebra kernel on the calling thread.
 #[pyfunction]
@@ -72,12 +71,10 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 	m.add_class::<preconditioner::PyJacobiPreconditioner>()?;
 	m.add_class::<preconditioner::PyLbfgsPreconditioner>()?;
 
-	// Result + Stopping
+	// Minimisation
+	m.add_function(wrap_pyfunction!(minimize::minimize, m)?)?;
 	m.add_class::<result::PySolverResult>()?;
-	m.add_class::<stopping::PyStoppingCriterion>()?;
-
-	// Top-level solve
-	m.add_function(wrap_pyfunction!(dispatch::solve, m)?)?;
+	m.add_class::<result::PyTerminationReason>()?;
 
 	Ok(())
 }

@@ -1,6 +1,6 @@
 """Type stubs of the extension module, documented in its docstrings."""
 
-from typing import Literal, TypeAlias, final
+from typing import ClassVar, Literal, TypeAlias, final
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -36,12 +36,12 @@ __all__ = [
     "SolverResult",
     "Sphere",
     "Stiefel",
-    "StoppingCriterion",
+    "TerminationReason",
     "TrustRegion",
     "VectorVar",
     "disable_parallelism",
     "enable_parallelism",
-    "solve",
+    "minimize",
 ]
 
 # ── Manifolds ─────────────────────────────────────────────────────────
@@ -235,23 +235,43 @@ class LBFGSPreconditioner(Preconditioner):
         cls, memory: int = 10, initial_scale: float | None = None
     ) -> LBFGSPreconditioner: ...
 
-# ── Results and stopping criteria ─────────────────────────────────────
+# ── Minimisation ──────────────────────────────────────────────────────
+
+def minimize(
+    problem: Problem,
+    manifold: Manifold,
+    x0: ArrayLike | None = None,
+    *,
+    solver: Solver | None = None,
+    preconditioner: Preconditioner | None = None,
+    max_iterations: int | None = 1000,
+    gradient_tolerance: float | None = 1e-6,
+    function_tolerance: float | None = None,
+    step_tolerance: float | None = None,
+    target_value: float | None = None,
+    max_time: float | None = None,
+    max_function_evaluations: int | None = None,
+) -> SolverResult: ...
 
 @final
-class StoppingCriterion:
-    def __new__(
-        cls,
-        max_iterations: int | None = 1000,
-        gradient_tolerance: float | None = 1e-6,
-        function_tolerance: float | None = None,
-        max_time_secs: float | None = None,
-        target_value: float | None = None,
-        step_tolerance: float | None = None,
-        max_function_evaluations: int | None = None,
-    ) -> StoppingCriterion: ...
+class TerminationReason:
+    CONVERGED: ClassVar[TerminationReason]
+    TARGET_REACHED: ClassVar[TerminationReason]
+    FUNCTION_TOLERANCE: ClassVar[TerminationReason]
+    STEP_TOLERANCE: ClassVar[TerminationReason]
+    MAX_ITERATIONS: ClassVar[TerminationReason]
+    MAX_TIME: ClassVar[TerminationReason]
+    MAX_FUNCTION_EVALUATIONS: ClassVar[TerminationReason]
+    LINE_SEARCH_FAILED: ClassVar[TerminationReason]
+    TRUST_REGION_COLLAPSED: ClassVar[TerminationReason]
+    NUMERICAL_ERROR: ClassVar[TerminationReason]
+    def __eq__(self, value: object, /) -> bool: ...
+    def __hash__(self) -> int: ...
 
 @final
 class SolverResult:
+    @property
+    def point(self) -> _Array: ...
     @property
     def value(self) -> float: ...
     @property
@@ -265,22 +285,9 @@ class SolverResult:
     @property
     def converged(self) -> bool: ...
     @property
-    def duration_secs(self) -> float: ...
+    def duration(self) -> float: ...
     @property
-    def termination_reason(self) -> str: ...
-    @property
-    def point(self) -> _Array: ...
-
-# ── Solving ───────────────────────────────────────────────────────────
-
-def solve(
-    solver: Solver,
-    problem: Problem,
-    manifold: Manifold,
-    initial_point: _Array,
-    stopping: StoppingCriterion | None = None,
-    preconditioner: Preconditioner | None = None,
-) -> SolverResult: ...
+    def termination_reason(self) -> TerminationReason: ...
 
 # ── Threading ─────────────────────────────────────────────────────────
 

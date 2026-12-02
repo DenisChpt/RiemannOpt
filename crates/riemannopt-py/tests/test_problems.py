@@ -16,7 +16,6 @@ from support import (
     evaluate,
     norm,
     orthonormal,
-    stop_after,
     symmetric_with_spectrum,
     unit_columns,
 )
@@ -128,12 +127,17 @@ def test_matrix_problems_on_every_matrix_manifold(
 # Rosenbrock, at least 1 for the others), and the value within rounding of
 # the minimum.
 
-CONVERGED = ro.StoppingCriterion(max_iterations=200, gradient_tolerance=1e-10)
-
 
 def minimise(problem: ro.Problem, manifold: ro.Manifold, x0: Array) -> ro.SolverResult:
-    result = ro.solve(ro.TrustRegion(), problem, manifold, x0, CONVERGED)
-    assert result.termination_reason == "Converged"
+    result = ro.minimize(
+        problem,
+        manifold,
+        x0,
+        solver=ro.TrustRegion(),
+        max_iterations=200,
+        gradient_tolerance=1e-10,
+    )
+    assert result.termination_reason == ro.TerminationReason.CONVERGED
     return result
 
 
@@ -282,7 +286,7 @@ def test_a_problem_only_runs_on_its_domain(
     problem: ro.Problem, manifold: ro.Manifold, message: str
 ) -> None:
     with pytest.raises(ValueError, match=message):
-        ro.solve(ro.LBFGS(), problem, manifold, manifold.random_point(seed=0), stop_after(0))
+        ro.minimize(problem, manifold, manifold.random_point(seed=0), max_iterations=0)
 
 
 @pytest.mark.parametrize(

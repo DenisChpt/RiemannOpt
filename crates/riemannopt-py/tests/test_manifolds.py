@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 import riemannopt as ro
-from support import MATRIX_MODELS, VECTOR_MODELS, Model, stop_after
+from support import MATRIX_MODELS, VECTOR_MODELS, Model
 
 MODELS = pytest.mark.parametrize("model", VECTOR_MODELS + MATRIX_MODELS, ids=str)
 
@@ -49,7 +49,7 @@ def test_random_points_are_valid_initial_points(model: Model) -> None:
         if point.ndim == 1
         else ro.problems.BrockettCost(np.eye(model.shape[0]))
     )
-    ro.solve(ro.LBFGS(), problem, model.manifold, point, stop_after(0))
+    ro.minimize(problem, model.manifold, point, max_iterations=0)
 
 
 @MODELS

@@ -20,7 +20,6 @@ from support import (
     Array,
     Model,
     evaluate,
-    stop_after,
     unit_columns,
 )
 
@@ -247,7 +246,7 @@ def test_nodes_the_loss_does_not_depend_on_change_nothing() -> None:
         return s.build_vector_problem(s.quad_form(x, s.constant_matrix(A + A.T)))
 
     def solve(unused_nodes: bool) -> ro.SolverResult:
-        return ro.solve(ro.LBFGS(), problem(unused_nodes), ro.Sphere(4), unit_columns(C))
+        return ro.minimize(problem(unused_nodes), ro.Sphere(4), unit_columns(C))
 
     plain, pruned = solve(False), solve(True)
     np.testing.assert_array_equal(pruned.point, plain.point)
@@ -379,4 +378,4 @@ def test_a_recorded_problem_runs_only_on_its_input_shape() -> None:
     s = ro.AdSession()
     problem = s.build_vector_problem(s.norm_sq_v(s.input_vector(3)))
     with pytest.raises(ValueError, match=r"is defined on points of shape \(3,\)"):
-        ro.solve(ro.LBFGS(), problem, ro.Sphere(4), unit_columns(np.ones(4)), stop_after(0))
+        ro.minimize(problem, ro.Sphere(4), unit_columns(np.ones(4)), max_iterations=0)

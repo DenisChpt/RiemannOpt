@@ -19,7 +19,6 @@ from support import (
     Array,
     iterate,
     norm,
-    stop_after,
     symmetric_with_spectrum,
     unit_columns,
 )
@@ -33,13 +32,10 @@ class Instance:
     manifold: ro.Manifold
     x0: Array
 
-    def solve(
-        self,
-        solver: ro.Solver,
-        stopping: ro.StoppingCriterion | None = None,
-        preconditioner: ro.Preconditioner | None = None,
-    ) -> ro.SolverResult:
-        return ro.solve(solver, self.problem, self.manifold, self.x0, stopping, preconditioner)
+    @property
+    def args(self) -> tuple[ro.Problem, ro.Manifold, Array]:
+        """The positional arguments of `minimize`."""
+        return self.problem, self.manifold, self.x0
 
     def iterate(
         self, solver: ro.Solver, iterations: int, preconditioner: ro.Preconditioner | None = None
@@ -218,9 +214,8 @@ SOLVERS = pytest.mark.parametrize(
 def test_every_solver_reaches_the_gradient_tolerance(
     solver: Callable[[], ro.Solver], rayleigh: Instance
 ) -> None:
-    stop = ro.StoppingCriterion(max_iterations=5000, gradient_tolerance=1e-6)
-    result = rayleigh.solve(solver(), stop)
-    assert result.termination_reason == "Converged"
+    result = ro.minimize(*rayleigh.args, solver=solver(), max_iterations=5000)
+    assert result.termination_reason == ro.TerminationReason.CONVERGED
     assert result.converged
     assert result.gradient_norm is not None
     assert result.gradient_norm <= 1e-6
@@ -359,126 +354,144 @@ def test_invalid_solver_parameters_raise_value_error(
 # solve should the criterion fail.
 
 BUDGET = 10_000
+CG = ro.ConjugateGradient()
 
 
 def test_max_iterations(rayleigh: Instance) -> None:
-    result = rayleigh.solve(ro.ConjugateGradient(), stop_after(3))
-    assert (result.termination_reason, result.iterations) == ("MaxIterations", 3)
+    result = ro.minimize(*rayleigh.args, solver=CG, max_iterations=3, gradient_tolerance=None)
+    assert result.termination_reason == ro.TerminationReason.MAX_ITERATIONS
+    assert result.iterations == 3
     assert not result.converged
 
 
 def test_gradient_tolerance(rayleigh: Instance) -> None:
-    result = rayleigh.solve(
-        ro.ConjugateGradient(), ro.StoppingCriterion(BUDGET, gradient_tolerance=1e-4)
-    )
-    assert result.termination_reason == "Converged"
+    result = ro.minimize(*rayleigh.args, solver=CG, max_iterations=BUDGET, gradient_tolerance=1e-4)
+    assert result.termination_reason == ro.TerminationReason.CONVERGED
     assert result.gradient_norm is not None
     assert result.gradient_norm <= 1e-4
 
 
 def test_target_value(rayleigh: Instance) -> None:
-    stop = ro.StoppingCriterion(BUDGET, gradient_tolerance=None, target_value=1.5)
-    result = rayleigh.solve(ro.ConjugateGradient(), stop)
-    assert result.termination_reason == "TargetReached"
+    result = ro.minimize(
+        *rayleigh.args,
+        solver=CG,
+        max_iterations=BUDGET,
+        gradient_tolerance=None,
+        target_value=1.5,
+    )
+    assert result.termination_reason == ro.TerminationReason.TARGET_REACHED
     assert result.value <= 1.5
 
 
 def test_function_tolerance(rayleigh: Instance) -> None:
-    stop = ro.StoppingCriterion(BUDGET, gradient_tolerance=None, function_tolerance=1e-10)
-    result = rayleigh.solve(ro.ConjugateGradient(), stop)
-    assert result.termination_reason == "FunctionTolerance"
+    result = ro.minimize(
+        *rayleigh.args,
+        solver=CG,
+        max_iterations=BUDGET,
+        gradient_tolerance=None,
+        function_tolerance=1e-10,
+    )
+    assert result.termination_reason == ro.TerminationReason.FUNCTION_TOLERANCE
     assert result.converged
 
 
 def test_step_tolerance(rayleigh: Instance) -> None:
-    stop = ro.StoppingCriterion(BUDGET, gradient_tolerance=None, step_tolerance=1e-8)
-    result = rayleigh.solve(ro.ConjugateGradient(), stop)
-    assert result.termination_reason == "StepTolerance"
+    result = ro.minimize(
+        *rayleigh.args,
+        solver=CG,
+        max_iterations=BUDGET,
+        gradient_tolerance=None,
+        step_tolerance=1e-8,
+    )
+    assert result.termination_reason == ro.TerminationReason.STEP_TOLERANCE
     assert result.converged
 
 
 def test_max_function_evaluations(rayleigh: Instance) -> None:
     # The budget is checked between iterations: the last line search may
     # exceed it.
-    stop = ro.StoppingCriterion(BUDGET, gradient_tolerance=None, max_function_evaluations=7)
-    result = rayleigh.solve(ro.ConjugateGradient(), stop)
-    assert result.termination_reason == "MaxFunctionEvaluations"
+    result = ro.minimize(
+        *rayleigh.args,
+        solver=CG,
+        max_iterations=BUDGET,
+        gradient_tolerance=None,
+        max_function_evaluations=7,
+    )
+    assert result.termination_reason == ro.TerminationReason.MAX_FUNCTION_EVALUATIONS
     assert result.function_evaluations >= 7
 
 
 def test_max_time(rayleigh: Instance) -> None:
-    stop = ro.StoppingCriterion(BUDGET, gradient_tolerance=None, max_time_secs=1e-9)
-    result = rayleigh.solve(ro.ConjugateGradient(), stop)
-    assert result.termination_reason == "MaxTime"
+    result = ro.minimize(
+        *rayleigh.args, solver=CG, max_iterations=BUDGET, gradient_tolerance=None, max_time=1e-9
+    )
+    assert result.termination_reason == ro.TerminationReason.MAX_TIME
     assert not result.converged
 
 
 def test_a_non_finite_cost_stops_the_solve() -> None:
     problem = ro.problems.RayleighQuotient(np.array([[1.0, np.nan], [np.nan, 1.0]]))
-    result = ro.solve(ro.LBFGS(), problem, ro.Sphere(2), np.array([1.0, 0.0]))
-    assert result.termination_reason == "NumericalError"
+    result = ro.minimize(problem, ro.Sphere(2), np.array([1.0, 0.0]))
+    assert result.termination_reason == ro.TerminationReason.NUMERICAL_ERROR
     assert not result.converged
 
 
-def test_the_default_criterion(rayleigh: Instance) -> None:
-    default = ro.StoppingCriterion()
-    assert repr(default) == "StoppingCriterion(max_iterations=1000, gradient_tolerance=1e-06)"
-    implicit, explicit = rayleigh.solve(ro.LBFGS()), rayleigh.solve(ro.LBFGS(), default)
+def test_the_defaults_are_lbfgs_1000_iterations_and_a_gradient_norm_of_1e_6(
+    rayleigh: Instance,
+) -> None:
+    implicit = ro.minimize(*rayleigh.args)
+    explicit = ro.minimize(
+        *rayleigh.args, solver=ro.LBFGS(), max_iterations=1000, gradient_tolerance=1e-6
+    )
     np.testing.assert_array_equal(implicit.point, explicit.point)
     assert implicit.iterations == explicit.iterations
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        "StoppingCriterion(max_iterations=1000, gradient_tolerance=1e-06)",
-        "StoppingCriterion(max_iterations=None, gradient_tolerance=1e-08)",
-        "StoppingCriterion(max_iterations=50, gradient_tolerance=None)",
-        "StoppingCriterion(max_iterations=None, gradient_tolerance=1e-08, "
-        "function_tolerance=1e-12, max_time_secs=2.5, target_value=-3.0, "
-        "step_tolerance=1e-10, max_function_evaluations=100)",
-    ],
-)
-def test_repr_is_the_call_that_recreates_the_criterion(text: str) -> None:
-    criterion = eval(text, {"StoppingCriterion": ro.StoppingCriterion})
-    assert repr(criterion) == text
+def test_without_x0_the_solve_starts_from_a_random_point(rayleigh: Instance) -> None:
+    problem, sphere, _ = rayleigh.args
+    starts = [ro.minimize(problem, sphere, max_iterations=0).point for _ in range(2)]
+    assert not np.array_equal(starts[0], starts[1])
+    for start in starts:
+        assert norm(start) == pytest.approx(1.0, abs=ROUNDING)
+    result = ro.minimize(problem, sphere, max_iterations=BUDGET)
+    assert result.value == pytest.approx(1.0, abs=1e-12)
 
 
 @pytest.mark.parametrize(
-    ("factory", "message"),
+    ("solve", "message"),
     [
         pytest.param(
-            lambda: ro.StoppingCriterion(gradient_tolerance=-1.0),
+            lambda i: ro.minimize(*i.args, gradient_tolerance=-1.0),
             "gradient_tolerance must be positive and finite, got -1",
-            id="StoppingCriterion(gradient_tolerance=-1.0)",
+            id="gradient_tolerance=-1.0",
         ),
         pytest.param(
-            lambda: ro.StoppingCriterion(function_tolerance=0.0),
+            lambda i: ro.minimize(*i.args, function_tolerance=0.0),
             "function_tolerance must be positive and finite, got 0",
-            id="StoppingCriterion(function_tolerance=0.0)",
+            id="function_tolerance=0.0",
         ),
         pytest.param(
-            lambda: ro.StoppingCriterion(step_tolerance=np.nan),
+            lambda i: ro.minimize(*i.args, step_tolerance=np.nan),
             "step_tolerance must be positive and finite, got NaN",
-            id="StoppingCriterion(step_tolerance=np.nan)",
+            id="step_tolerance=np.nan",
         ),
         pytest.param(
-            lambda: ro.StoppingCriterion(max_time_secs=np.inf),
-            "max_time_secs must be positive and finite, got inf",
-            id="StoppingCriterion(max_time_secs=np.inf)",
+            lambda i: ro.minimize(*i.args, max_time=np.inf),
+            "max_time must be positive and finite, got inf",
+            id="max_time=np.inf",
         ),
         pytest.param(
-            lambda: ro.StoppingCriterion(max_iterations=None, gradient_tolerance=None),
+            lambda i: ro.minimize(*i.args, max_iterations=None, gradient_tolerance=None),
             "at least one stopping criterion is required",
-            id="StoppingCriterion(max_iterations=None, gradient_tolerance=None)",
+            id="max_iterations=None, gradient_tolerance=None",
         ),
     ],
 )
 def test_invalid_criteria_raise_value_error(
-    factory: Callable[[], ro.StoppingCriterion], message: str
+    solve: Callable[[Instance], ro.SolverResult], message: str, rayleigh: Instance
 ) -> None:
     with pytest.raises(ValueError, match=message):
-        factory()
+        solve(rayleigh)
 
 
 # ── Preconditioners ───────────────────────────────────────────────────
@@ -533,10 +546,10 @@ def test_adam_and_lbfgs_ignore_the_preconditioner(
 @pytest.mark.parametrize("solver", [ro.ConjugateGradient, ro.TrustRegion, ro.Newton])
 def test_lbfgs_preconditioner(solver: Callable[[], ro.Solver], rayleigh: Instance) -> None:
     pre = ro.LBFGSPreconditioner(memory=5)
-    first = rayleigh.solve(solver(), preconditioner=pre)
-    assert first.termination_reason == "Converged"
+    first = ro.minimize(*rayleigh.args, solver=solver(), preconditioner=pre)
+    assert first.termination_reason == ro.TerminationReason.CONVERGED
     # The curvature pairs start empty at each solve.
-    again = rayleigh.solve(solver(), preconditioner=pre)
+    again = ro.minimize(*rayleigh.args, solver=solver(), preconditioner=pre)
     np.testing.assert_array_equal(again.point, first.point)
 
 
@@ -566,12 +579,8 @@ def test_jacobi_diagonal_must_have_the_shape_of_the_points() -> None:
     with pytest.raises(
         ValueError, match=r"the Jacobi diagonal has shape \(5,\), but the points have shape \(6,\)"
     ):
-        ro.solve(
-            ro.ConjugateGradient(),
-            ro.problems.Rosenbrock(),
-            ro.Euclidean(6),
-            np.zeros(6),
-            preconditioner=pre,
+        ro.minimize(
+            ro.problems.Rosenbrock(), ro.Euclidean(6), np.zeros(6), solver=CG, preconditioner=pre
         )
 
 
@@ -621,29 +630,49 @@ def test_invalid_preconditioners_raise_value_error(
 
 
 def test_result_counts(rayleigh: Instance) -> None:
-    result = rayleigh.solve(ro.LBFGS(), stop_after(5))
+    result = ro.minimize(*rayleigh.args, max_iterations=5, gradient_tolerance=None)
     assert result.iterations == 5
     # One evaluation at x0, then at least one per iteration.
     assert result.function_evaluations >= 6
     assert result.gradient_evaluations >= 6
-    assert result.duration_secs >= 0.0
+    assert result.duration >= 0.0
 
 
-def test_result_point_is_a_new_array_at_each_access(rayleigh: Instance) -> None:
-    result = rayleigh.solve(ro.LBFGS(), stop_after(5))
-    point = result.point
-    assert point.flags.c_contiguous
-    assert point.flags.writeable
-    point[0] = 1e3
-    assert result.point[0] != 1e3
+def test_result_point_is_a_writable_array_converted_once(rayleigh: Instance) -> None:
+    result = ro.minimize(*rayleigh.args, max_iterations=5, gradient_tolerance=None)
+    assert result.point is result.point
+    assert result.point.flags.c_contiguous
+    assert result.point.flags.writeable
 
 
 def test_result_repr(rayleigh: Instance) -> None:
-    result = rayleigh.solve(ro.LBFGS(), stop_after(5))
+    result = ro.minimize(*rayleigh.args, max_iterations=5, gradient_tolerance=None)
     assert repr(result) == (
-        f"SolverResult(converged=False, value={result.value!r}, iterations=5, "
-        f"duration={result.duration_secs:.3f}s, reason=MaxIterations)"
+        f"SolverResult(termination_reason=TerminationReason.MAX_ITERATIONS, "
+        f"value={result.value!r}, iterations=5, duration={result.duration:.3f}s)"
     )
+
+
+REASONS = [
+    "CONVERGED",
+    "TARGET_REACHED",
+    "FUNCTION_TOLERANCE",
+    "STEP_TOLERANCE",
+    "MAX_ITERATIONS",
+    "MAX_TIME",
+    "MAX_FUNCTION_EVALUATIONS",
+    "LINE_SEARCH_FAILED",
+    "TRUST_REGION_COLLAPSED",
+    "NUMERICAL_ERROR",
+]
+
+
+def test_termination_reasons_are_distinct_named_constants() -> None:
+    reasons = [getattr(ro.TerminationReason, name) for name in REASONS]
+    assert len(set(reasons)) == len(REASONS)
+    for name, reason in zip(REASONS, reasons, strict=True):
+        assert repr(reason) == f"TerminationReason.{name}"
+        assert reason == getattr(ro.TerminationReason, name)
 
 
 # ── Solves ────────────────────────────────────────────────────────────
@@ -657,7 +686,7 @@ def test_solvers_are_reusable(solver: Callable[[], ro.Solver], rayleigh: Instanc
 
 
 def test_concurrent_solves_share_their_arguments(rayleigh: Instance) -> None:
-    # `solve` releases the GIL: the solves below run in parallel on the same
+    # `minimize` releases the GIL: the solves below run in parallel on the same
     # solver, preconditioner, problem and manifold objects.
     starts = [unit_columns(rayleigh.x0 + 0.1 * k) for k in range(8)]
     solver, pre = ro.ConjugateGradient(), ro.LBFGSPreconditioner()
