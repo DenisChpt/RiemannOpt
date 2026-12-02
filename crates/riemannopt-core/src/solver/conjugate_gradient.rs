@@ -31,12 +31,22 @@
 //!
 //! # Line search
 //!
-//! Armijo backtracking with the adaptive initial step of Manopt's
-//! `linesearch_adaptive` (also Pymanopt's `AdaptiveLineSearcher`):
-//! - the first trial step has length `initial_step_size` (α₀ = s/‖d‖);
-//! - afterwards it starts from the previous accepted α, doubled unless that
-//!   search needed exactly one backtrack;
-//! - the sufficient decrease constant defaults to 0.5, as in Manopt.
+//! The line search of Hager & Zhang ([`HagerZhangLineSearch`]), as in their
+//! code CG_DESCENT: Wolfe conditions, then approximate Wolfe conditions once
+//! the cost stagnates to three digits. A line search on values alone, such
+//! as the Armijo backtracking of Manopt and Pymanopt, cannot certify a
+//! decrease below the rounding error of f, and stalls at gradient norms of
+//! the order of √ε; the approximate Wolfe conditions, written with
+//! derivatives, reach gradient norms of the order of ε.
+//!
+//! # Default
+//!
+//! The default configuration is CG_DESCENT: the β of Hager & Zhang, whose
+//! directions satisfy ⟨g, d⟩ ≤ −⅞‖g‖² whatever the line search (Hager &
+//! Zhang, SIAM J. Optim. 2005, Thm. 1.1), bounded below by η_k =
+//! −1/(‖d_k‖ min(η, ‖g_k‖)), which makes the method converge globally under
+//! the Wolfe conditions (ibid., Thm. 3.2; on manifolds, Sakai, Sato &
+//! Iiduka, Appl. Math. Comput. 2023).
 
 use num_traits::Float;
 use std::fmt::Debug;
@@ -48,7 +58,7 @@ use crate::{
 	problem::Problem,
 	solver::{
 		IterationStatus, Solver, SolverResult, StoppingCriterion, TerminationReason,
-		line_search::Armijo,
+		line_search::{HagerZhangLineSearch, HagerZhangState, Probe},
 	},
 	types::Scalar,
 };
@@ -64,7 +74,8 @@ pub enum ConjugateGradientMethod {
 	HestenesStiefel,
 	/// Dai–Yuan (1999).
 	DaiYuan,
-	/// Hager–Zhang (2005).
+	/// Hager–Zhang (2005), bounded below by η_k (see
+	/// [`CGConfig::hager_zhang_eta`]).
 	HagerZhang,
 	/// Liu–Storey (1991), truncated at 0.
 	LiuStorey,
@@ -85,18 +96,11 @@ pub struct CGConfig<T: Scalar> {
 	pub min_beta: Option<T>,
 	/// Upper bound on β, if any.
 	pub max_beta: Option<T>,
-
-	// ── Line search parameters ───────────────────────────────────────
-	/// Sufficient decrease parameter (Armijo c₁).
-	///
-	/// Default: 0.5 (matches Pymanopt's AdaptiveLineSearcher).
-	pub sufficient_decrease: T,
-	/// Step size contraction factor (ρ).
-	pub contraction_factor: T,
-	/// Maximum number of line search evaluations per iteration.
-	pub ls_max_iterations: usize,
-	/// Initial step size for the first iteration (before adaptation).
-	pub initial_step_size: T,
+	/// η > 0 of the lower bound η_k = −1/(‖d_k‖ min(η, ‖g_k‖)) on the
+	/// Hager–Zhang β (Hager & Zhang 2005, eq. (1.6)).
+	pub hager_zhang_eta: T,
+	/// The line search.
+	pub line_search: HagerZhangLineSearch<T>,
 	/// Powell orthogonality threshold for adaptive restart.
 	///
 	/// When `|⟨g_k, τ(g_{k-1})⟩| / ‖g_k‖²` exceeds this value, CG restarts
@@ -109,23 +113,21 @@ pub struct CGConfig<T: Scalar> {
 impl<T: Scalar> Default for CGConfig<T> {
 	fn default() -> Self {
 		Self {
-			method: ConjugateGradientMethod::HestenesStiefel,
+			method: ConjugateGradientMethod::HagerZhang,
 			restart_period: 0,
 			use_pr_plus: true,
 			min_beta: None,
 			max_beta: None,
-			sufficient_decrease: <T as Scalar>::from_f64(0.5),
-			contraction_factor: <T as Scalar>::from_f64(0.5),
-			ls_max_iterations: 10,
-			initial_step_size: T::one(),
+			hager_zhang_eta: <T as Scalar>::from_f64(0.01),
+			line_search: HagerZhangLineSearch::default(),
 			orth_value: T::infinity(),
 		}
 	}
 }
 
 impl<T: Scalar> CGConfig<T> {
-	/// The default configuration: Hestenes–Stiefel with Manopt's adaptive
-	/// Armijo line search.
+	/// The default configuration, CG_DESCENT: the Hager–Zhang β and line
+	/// search.
 	pub fn new() -> Self {
 		Self::default()
 	}
@@ -177,22 +179,10 @@ impl<T: Scalar> CGConfig<T> {
 		self.max_beta = Some(max_beta);
 		self
 	}
-	/// Sets [`sufficient_decrease`](Self::sufficient_decrease).
+	/// Sets [`line_search`](Self::line_search).
 	#[must_use]
-	pub const fn with_sufficient_decrease(mut self, c: T) -> Self {
-		self.sufficient_decrease = c;
-		self
-	}
-	/// Sets [`contraction_factor`](Self::contraction_factor).
-	#[must_use]
-	pub const fn with_contraction_factor(mut self, rho: T) -> Self {
-		self.contraction_factor = rho;
-		self
-	}
-	/// Sets [`ls_max_iterations`](Self::ls_max_iterations).
-	#[must_use]
-	pub const fn with_ls_max_iterations(mut self, max: usize) -> Self {
-		self.ls_max_iterations = max;
+	pub const fn with_line_search(mut self, line_search: HagerZhangLineSearch<T>) -> Self {
+		self.line_search = line_search;
 		self
 	}
 }
@@ -263,7 +253,8 @@ impl<T: Scalar> ConjugateGradient<T> {
 				} else {
 					let zy = manifold.inner_product(point, t.z, t.y, man_ws);
 					let dg = manifold.inner_product(point, t.d_prev, t.g, man_ws);
-					(zy - <T as Scalar>::from_f64(2.0) * t.y_dot_py * dg / dy) / dy
+					let beta = (zy - <T as Scalar>::from_f64(2.0) * t.y_dot_py * dg / dy) / dy;
+					beta.max(t.hager_zhang_bound)
 				}
 			}
 			ConjugateGradientMethod::LiuStorey => ratio(
@@ -295,6 +286,9 @@ struct BetaTerms<'a, V, T> {
 	prev_g_dot_z: T,
 	/// ⟨y, P⁻¹y⟩, read by Hager–Zhang only.
 	y_dot_py: T,
+	/// η_k = −1/(‖d_prev‖ min(η, ‖g_prev‖)), the norms being taken at the
+	/// previous point; read by Hager–Zhang only.
+	hager_zhang_bound: T,
 }
 
 impl<T: Scalar> Solver<T> for ConjugateGradient<T> {
@@ -334,11 +328,7 @@ impl<T: Scalar> Solver<T> for ConjugateGradient<T> {
 	{
 		let start_time = Instant::now();
 		let use_pre = !preconditioner.is_identity();
-		let line_search = Armijo {
-			sufficient_decrease: self.config.sufficient_decrease,
-			contraction: self.config.contraction_factor,
-			max_evaluations: self.config.ls_max_iterations,
-		};
+		let line_search = &self.config.line_search;
 		let powell_restarts = Float::is_finite(self.config.orth_value);
 
 		// ── Allocation ──────────────────────────────────────────────────
@@ -347,10 +337,12 @@ impl<T: Scalar> Solver<T> for ConjugateGradient<T> {
 		let mut trial = manifold.allocate_point();
 		let mut gradient = manifold.allocate_tangent();
 		let mut prev_gradient = manifold.allocate_tangent();
+		let mut trial_gradient = manifold.allocate_tangent();
 		let mut direction = manifold.allocate_tangent();
 		let mut prev_direction = manifold.allocate_tangent();
 		let mut step = manifold.allocate_tangent();
 		let mut scratch = manifold.allocate_tangent();
+		let mut transported = manifold.allocate_tangent();
 		// P⁻¹g; only read when a preconditioner is active.
 		let mut z = manifold.allocate_tangent();
 		// P⁻¹y; only read by preconditioned Hager–Zhang.
@@ -374,8 +366,10 @@ impl<T: Scalar> Solver<T> for ConjugateGradient<T> {
 		};
 		let mut gradient_evaluations = 1;
 		let mut termination = stopping_criterion.check(&status);
+		let mut search_state = HagerZhangState::new(cost);
 		let mut prev_g_dot_z = T::zero();
-		let mut previous_alpha: Option<T> = None;
+		// ‖d‖ and ‖g‖ at the previous point, for the Hager–Zhang bound.
+		let (mut prev_direction_norm, mut prev_grad_norm) = (T::zero(), T::zero());
 		let mut since_restart = 0;
 
 		while termination.is_none() {
@@ -455,6 +449,9 @@ impl<T: Scalar> Solver<T> for ConjugateGradient<T> {
 					g_dot_z,
 					prev_g_dot_z,
 					y_dot_py,
+					hager_zhang_bound: -(prev_direction_norm
+						* self.config.hager_zhang_eta.min(prev_grad_norm))
+					.recip(),
 				};
 				let beta = self.beta(manifold, &point, &terms, &mut man_ws);
 				manifold.axpy_tangent(beta, &prev_direction, &mut direction);
@@ -470,43 +467,38 @@ impl<T: Scalar> Solver<T> for ConjugateGradient<T> {
 			since_restart = if restart { 0 } else { since_restart + 1 };
 
 			// ── Line search ─────────────────────────────────────────────
-			let initial = previous_alpha.unwrap_or_else(|| {
-				let dir_norm = manifold.norm(&point, &direction, &mut man_ws);
-				self.config.initial_step_size / dir_norm
-			});
-			let outcome = line_search.search(
+			let mut probe = Probe {
 				manifold,
 				problem,
-				&point,
-				cost,
-				slope,
-				&direction,
-				initial,
-				&mut step,
-				&mut trial,
-				&mut prob_ws,
-				&mut man_ws,
-			);
-			status.function_evaluations += outcome.evaluations;
-			if !outcome.accepted {
+				point: &point,
+				direction: &direction,
+				step: &mut step,
+				trial: &mut trial,
+				gradient: &mut trial_gradient,
+				transported: &mut transported,
+				prob_ws: &mut prob_ws,
+				man_ws: &mut man_ws,
+				function_evaluations: 0,
+				gradient_evaluations: 0,
+			};
+			let accepted = line_search.search(&mut search_state, &mut probe, cost, slope);
+			status.function_evaluations += probe.function_evaluations;
+			gradient_evaluations += probe.gradient_evaluations;
+			let Some(accepted) = accepted else {
 				termination = Some(TerminationReason::LineSearchFailed);
 				break;
-			}
-			previous_alpha = Some(if outcome.evaluations == 2 {
-				outcome.alpha
-			} else {
-				outcome.alpha + outcome.alpha
-			});
+			};
 			let step_norm = manifold.norm(&point, &step, &mut man_ws);
 
-			// ── Move ────────────────────────────────────────────────────
+			// ── Move to the accepted point, whose gradient is known ─────
+			prev_direction_norm = step_norm / accepted.alpha;
+			prev_grad_norm = grad_norm;
 			std::mem::swap(&mut previous_point, &mut point);
 			std::mem::swap(&mut point, &mut trial);
 			std::mem::swap(&mut prev_gradient, &mut gradient);
+			std::mem::swap(&mut gradient, &mut trial_gradient);
 			std::mem::swap(&mut prev_direction, &mut direction);
 			prev_g_dot_z = g_dot_z;
-			problem.riemannian_gradient(manifold, &point, &mut gradient, &mut prob_ws, &mut man_ws);
-			gradient_evaluations += 1;
 			grad_norm = manifold.norm(&point, &gradient, &mut man_ws);
 			if use_pre {
 				preconditioner.update(
@@ -520,9 +512,8 @@ impl<T: Scalar> Solver<T> for ConjugateGradient<T> {
 					&mut man_ws,
 				);
 			}
-
 			status.previous_cost = Some(cost);
-			cost = outcome.cost;
+			cost = accepted.value;
 			status.iteration += 1;
 			status.cost = cost;
 			status.gradient_norm = grad_norm;

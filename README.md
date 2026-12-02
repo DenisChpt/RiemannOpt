@@ -32,7 +32,7 @@ geodesic distance.
 |---|---|
 | `SGD` | gradient descent with a step schedule, heavy-ball or Nesterov momentum |
 | `Adam` | Riemannian Adam and AMSGrad (Bécigneul & Ganea, 2019) |
-| `ConjugateGradient` | six β formulas, Armijo line search |
+| `ConjugateGradient` | six β formulas, the line search of Hager and Zhang (CG_DESCENT) |
 | `LBFGS` | limited-memory BFGS with a strong Wolfe line search |
 | `TrustRegion` | Riemannian trust regions with a truncated CG (Steihaug–Toint) |
 | `Newton` | inexact Newton with a truncated CG and Armijo backtracking |

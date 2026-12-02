@@ -287,6 +287,10 @@ fn trust_region_finds_smallest_eigenvalue() {
 	);
 }
 
+/// Near the minimiser f no longer changes in floating point, and a line
+/// search on its values alone stalls at gradients of the order of
+/// √ε‖A‖ ≈ 10⁻⁷. Reading φ' instead, CG reaches gradients a hundred times
+/// the rounding error of the gradient, ε‖A‖ ≈ 10⁻¹⁵ (‖A‖ < 5).
 #[test]
 fn conjugate_gradient_finds_smallest_eigenvalue() {
 	let (problem, _, lambda_min) = rayleigh(8, 8);
@@ -296,11 +300,12 @@ fn conjugate_gradient_finds_smallest_eigenvalue() {
 		&problem,
 		&sphere,
 		&random_point(&sphere, 9),
-		&stopping(2000, 1e-9),
+		&stopping(2000, 1e-13),
 	);
 	assert_converged(&result, "CG");
+	// Both values carry rounding errors of the order of ε‖A‖.
 	assert!(
-		(result.value - lambda_min).abs() < 1e-10,
+		(result.value - lambda_min).abs() < 1e-14,
 		"CG: f = {}, λ_min = {lambda_min}",
 		result.value
 	);
@@ -625,13 +630,12 @@ fn trust_region_with_jacobi_preconditioner() {
 }
 
 /// Preconditioning must pay: with the exact Jacobi preconditioner CG needs
-/// far fewer iterations than without (10⁻⁶ is above the rounding floor of
-/// the cost-based line search for this conditioning).
+/// far fewer iterations than without.
 #[test]
 fn conjugate_gradient_with_jacobi_preconditioner() {
 	let (problem, diag, x_star) = badly_scaled_quadratic();
 	let manifold = Euclidean::<f64, B>::new(8);
-	let stop = stopping(5000, 1e-6);
+	let stop = stopping(5000, 1e-10);
 	let mut pre = JacobiPreconditioner::fixed(diag);
 	let with = ConjugateGradient::with_default_config().solve(
 		&problem,
@@ -648,7 +652,8 @@ fn conjugate_gradient_with_jacobi_preconditioner() {
 		&stop,
 	);
 	assert_converged(&with, "Preconditioned CG");
-	assert_close(&with.point, &x_star, 1e-6, "Preconditioned CG");
+	// ‖x − x*‖ ≤ ‖A⁻¹‖‖g‖ = ‖g‖ ≤ 10⁻¹⁰, the eigenvalues of A being ≥ 1.
+	assert_close(&with.point, &x_star, 1e-10, "Preconditioned CG");
 	assert!(
 		4 * with.iterations < without.iterations,
 		"{} iterations with the preconditioner, {} without",
