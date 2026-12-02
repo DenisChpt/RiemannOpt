@@ -2,8 +2,8 @@
 //!
 //! Every argument is validated when it crosses the boundary and raises
 //! `ValueError` if invalid; `minimize` then releases the GIL for the whole
-//! optimisation, which runs in Rust (cost functions recorded with an
-//! `AdSession` included).
+//! optimisation, which runs in Rust (cost functions traced from Python
+//! included).
 
 use pyo3::prelude::*;
 
@@ -53,7 +53,7 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 	m.add_class::<solver::PyNewton>()?;
 
 	// AutoDiff
-	m.add_class::<autodiff::PyAdSession>()?;
+	m.add_class::<autodiff::PyGraph>()?;
 	m.add_class::<autodiff::ScalarVar>()?;
 	m.add_class::<autodiff::VectorVar>()?;
 	m.add_class::<autodiff::MatrixVar>()?;

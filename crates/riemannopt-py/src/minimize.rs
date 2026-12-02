@@ -4,7 +4,9 @@
 use std::time::Duration;
 
 use numpy::{AllowTypeChange, PyArrayLikeDyn, PyUntypedArrayMethods};
+use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
+use pyo3::types::PyTuple;
 
 use riemannopt_core::manifold::Manifold;
 use riemannopt_core::solver::{LBFGS, LBFGSConfig, Solver, StoppingCriterion};
@@ -22,7 +24,11 @@ use crate::solver::{DynSolver, PySolver, with_solver};
 /// meanwhile, and solves started from several threads run in parallel.
 ///
 /// Args:
-///     problem: The cost function, one of ``riemannopt.problems``.
+///     cost: The cost function: one of ``riemannopt.problems``, or a Python
+///         function of the point written with NumPy operations, which is
+///         called once, on an ``Expression``, to record them (see
+///         ``Expression`` for the operations available). The solver then
+///         evaluates and differentiates the recorded operations in Rust.
 ///     manifold: The manifold the minimisation is constrained to.
 ///     x0: The initial point, on the manifold; a random point by default.
 ///     solver: The algorithm: ``SGD``, ``Adam``, ``LBFGS`` (the default),
@@ -53,7 +59,7 @@ use crate::solver::{DynSolver, PySolver, with_solver};
 #[pyfunction]
 #[pyo3(
 	signature = (
-		problem,
+		cost,
 		manifold,
 		x0 = None,
 		*,
@@ -67,13 +73,13 @@ use crate::solver::{DynSolver, PySolver, with_solver};
 		max_time = None,
 		max_function_evaluations = None,
 	),
-	text_signature = "(problem, manifold, x0=None, *, solver=None, preconditioner=None, \
+	text_signature = "(cost, manifold, x0=None, *, solver=None, preconditioner=None, \
 		max_iterations=1000, gradient_tolerance=1e-06, function_tolerance=None, \
 		step_tolerance=None, target_value=None, max_time=None, max_function_evaluations=None)"
 )]
 pub fn minimize(
 	py: Python<'_>,
-	problem: &PyProblem,
+	cost: &Bound<'_, PyAny>,
 	manifold: &PyManifold,
 	x0: Option<PyArrayLikeDyn<'_, f64, AllowTypeChange>>,
 	solver: Option<&PySolver>,
@@ -97,6 +103,20 @@ pub fn minimize(
 	)?;
 
 	let shape = manifold.inner.point_shape();
+	let traced;
+	let problem = match cost.cast::<PyProblem>() {
+		Ok(problem) => problem.get(),
+		Err(_) if cost.is_callable() => {
+			traced = trace(cost, shape)?;
+			traced.get()
+		}
+		Err(_) => {
+			return Err(PyTypeError::new_err(format!(
+				"the cost must be a problem of riemannopt.problems or a function, got {}",
+				cost.get_type().name()?
+			)));
+		}
+	};
 	if let Some(x0) = &x0 {
 		let given = Shape::of_array(x0.shape());
 		if given != Some(shape) {
@@ -175,6 +195,21 @@ pub fn minimize(
 		(DynManifold::Oblique(m), DynProblem::Mat(prob)) => matrix!(m, prob),
 		_ => unreachable!("the domain of a problem only contains points of its kind"),
 	}
+}
+
+/// The problem of minimising the Python function `cost` over points of
+/// `shape`, recorded by `riemannopt._tracing`.
+fn trace<'py>(cost: &Bound<'py, PyAny>, shape: Shape) -> PyResult<Bound<'py, PyProblem>> {
+	let py = cost.py();
+	let shape = match shape {
+		Shape::Vector(n) => PyTuple::new(py, [n])?,
+		Shape::Matrix(rows, cols) => PyTuple::new(py, [rows, cols])?,
+	};
+	let problem = py
+		.import("riemannopt._tracing")?
+		.getattr("trace")?
+		.call1((cost, shape))?;
+	Ok(problem.cast_into::<PyProblem>()?)
 }
 
 /// The criteria given to `minimize`, checked.

@@ -1,10 +1,11 @@
 //! Cost functions recorded from Python and differentiated in Rust.
 //!
-//! An [`PyAdSession`] records the operations called on it into a graph,
-//! checking operand shapes as it goes. Building a problem compiles the part
-//! of the graph the loss depends on; every evaluation of the cost then
-//! replays it on the problem's [`AdSession`], without Python, without the
-//! GIL and without allocation once the session's arenas are warm.
+//! The tracer of `riemannopt._tracing` calls the cost function once and
+//! records the operations it applies to its argument into a [`PyGraph`],
+//! which checks operand shapes as it goes. Building the problem compiles
+//! the part of the graph the cost depends on; every evaluation of the cost
+//! then replays it on the problem's [`AdSession`], without Python, without
+//! the GIL and without allocation once the session's arenas are warm.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -21,19 +22,29 @@ use crate::problem::PyProblem;
 //  Variable handles
 // ════════════════════════════════════════════════════════════════════════
 
-/// Identifies the session a variable belongs to.
+/// Identifies the graph a variable belongs to.
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(0);
 
-/// A scalar node of an `AdSession` graph.
-#[pyclass(name = "ScalarVar", module = "riemannopt", frozen, from_py_object)]
+/// A scalar node of a graph.
+#[pyclass(
+	name = "ScalarVar",
+	module = "riemannopt._native",
+	frozen,
+	from_py_object
+)]
 #[derive(Clone, Copy)]
 pub struct ScalarVar {
 	session: u64,
 	node: u32,
 }
 
-/// A vector node of an `AdSession` graph.
-#[pyclass(name = "VectorVar", module = "riemannopt", frozen, from_py_object)]
+/// A vector node of a graph.
+#[pyclass(
+	name = "VectorVar",
+	module = "riemannopt._native",
+	frozen,
+	from_py_object
+)]
 #[derive(Clone, Copy)]
 pub struct VectorVar {
 	session: u64,
@@ -41,8 +52,13 @@ pub struct VectorVar {
 	len: usize,
 }
 
-/// A matrix node of an `AdSession` graph.
-#[pyclass(name = "MatrixVar", module = "riemannopt", frozen, from_py_object)]
+/// A matrix node of a graph.
+#[pyclass(
+	name = "MatrixVar",
+	module = "riemannopt._native",
+	frozen,
+	from_py_object
+)]
 #[derive(Clone, Copy)]
 pub struct MatrixVar {
 	session: u64,
@@ -235,7 +251,7 @@ impl CompiledGraph {
 	/// fixes their session variables by a first replay.
 	fn new(graph: &Graph, loss: u32) -> PyResult<Self> {
 		let (input, shape) = graph.input.ok_or_else(|| {
-			value_error("the session has no input: call input_vector or input_matrix")
+			value_error("the graph has no input: call input_vector or input_matrix")
 		})?;
 		let mut needed = vec![false; graph.nodes.len()];
 		needed[loss as usize] = true;
@@ -365,13 +381,13 @@ impl Graph {
 //  Python-facing session
 // ════════════════════════════════════════════════════════════════════════
 
-/// Records a cost function from operations on variables.
+/// The graph of a cost function, recorded by ``riemannopt._tracing``.
 ///
-/// Create one input with ``input_vector`` or ``input_matrix``, combine it
-/// with constants, then pass the scalar loss to ``build_vector_problem`` or
-/// ``build_matrix_problem``. Shapes are checked as operations are recorded.
-#[pyclass(name = "AdSession", module = "riemannopt")]
-pub struct PyAdSession {
+/// It has one input, created by ``input_vector`` or ``input_matrix``, which
+/// the operations combine with constants into the scalar cost passed to
+/// ``build_problem``. Shapes are checked as operations are recorded.
+#[pyclass(name = "Graph", module = "riemannopt._native")]
+pub struct PyGraph {
 	id: u64,
 	graph: Graph,
 }
@@ -380,13 +396,13 @@ fn mismatch(op: &str, a: Shape, b: Shape) -> PyErr {
 	value_error(format!("{op}: incompatible shapes {a} and {b}"))
 }
 
-impl PyAdSession {
+impl PyGraph {
 	/// Checks that a variable comes from this session.
 	fn own(&self, session: u64) -> PyResult<()> {
 		if session == self.id {
 			Ok(())
 		} else {
-			Err(value_error("the variable belongs to another AdSession"))
+			Err(value_error("the variable belongs to another graph"))
 		}
 	}
 
@@ -462,7 +478,7 @@ impl PyAdSession {
 	fn input(&mut self, shape: Shape) -> PyResult<u32> {
 		if let Some((_, existing)) = self.graph.input {
 			return Err(value_error(format!(
-				"the session already has an input, of shape {existing}"
+				"the graph already has an input, of shape {existing}"
 			)));
 		}
 		let node = self.push(Op::Input, [0; 3])?;
@@ -477,7 +493,7 @@ impl PyAdSession {
 }
 
 #[pymethods]
-impl PyAdSession {
+impl PyGraph {
 	#[new]
 	fn new() -> Self {
 		Self {
@@ -749,26 +765,14 @@ impl PyAdSession {
 
 	// ── Problems ─────────────────────────────────────────────────────
 
-	/// The problem of minimising `loss` over a vector input.
-	fn build_vector_problem(&self, loss: ScalarVar) -> PyResult<PyProblem> {
+	/// The problem of minimising `loss` over the input; `description`
+	/// names it in error messages.
+	fn build_problem(&self, loss: ScalarVar, description: String) -> PyResult<PyProblem> {
 		let graph = self.compile(loss)?;
-		match graph.input_shape() {
-			Shape::Vector(_) => Ok(PyProblem::autodiff_vector(graph)),
-			shape @ Shape::Matrix(..) => Err(value_error(format!(
-				"the input has shape {shape}: use build_matrix_problem"
-			))),
-		}
-	}
-
-	/// The problem of minimising `loss` over a matrix input.
-	fn build_matrix_problem(&self, loss: ScalarVar) -> PyResult<PyProblem> {
-		let graph = self.compile(loss)?;
-		match graph.input_shape() {
-			Shape::Matrix(..) => Ok(PyProblem::autodiff_matrix(graph)),
-			shape @ Shape::Vector(_) => Err(value_error(format!(
-				"the input has shape {shape}: use build_vector_problem"
-			))),
-		}
+		Ok(match graph.input_shape() {
+			Shape::Vector(_) => PyProblem::autodiff_vector(graph, description),
+			Shape::Matrix(..) => PyProblem::autodiff_matrix(graph, description),
+		})
 	}
 
 	fn __repr__(&self) -> String {
@@ -776,7 +780,7 @@ impl PyAdSession {
 			|| "no input".to_owned(),
 			|(_, shape)| format!("input {shape}"),
 		);
-		format!("AdSession({} nodes, {input})", self.graph.nodes.len())
+		format!("Graph({} nodes, {input})", self.graph.nodes.len())
 	}
 }
 

@@ -8,6 +8,7 @@ report with what the models compute.
 from collections.abc import Callable
 from dataclasses import dataclass
 from math import sqrt
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -29,9 +30,13 @@ an error of order one.
 # ── Solves ────────────────────────────────────────────────────────────
 
 
-def evaluate(problem: ro.Problem, manifold: ro.Manifold, point: Array) -> tuple[float, float]:
+Cost = ro.Problem | Callable[[Any], Any]
+"""A built-in problem, or a cost function written with NumPy."""
+
+
+def evaluate(cost: Cost, manifold: ro.Manifold, point: Array) -> tuple[float, float]:
     """f(x) and ‖grad f(x)‖ₓ, as reported by a solve stopped before its first iteration."""
-    result = ro.minimize(problem, manifold, point, max_iterations=0, gradient_tolerance=None)
+    result = ro.minimize(cost, manifold, point, max_iterations=0, gradient_tolerance=None)
     assert result.iterations == 0
     assert result.gradient_norm is not None
     return result.value, result.gradient_norm

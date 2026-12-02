@@ -1,7 +1,9 @@
 """RiemannOpt: Riemannian optimization in Rust.
 
-Manifolds, solvers and preconditioners are classes of this package; the
-built-in cost functions are those of ``riemannopt.problems``.
+``minimize`` minimises a cost function over a manifold. The cost is one of
+the problems of ``riemannopt.problems``, or a function written with NumPy,
+traced once into a graph that the solvers evaluate and differentiate in
+Rust. Manifolds, solvers and preconditioners are classes of this package.
 """
 
 from riemannopt import problems
@@ -10,7 +12,6 @@ from riemannopt._native import (
     SGD,
     SPD,
     Adam,
-    AdSession,
     ConjugateGradient,
     Euclidean,
     Grassmann,
@@ -18,50 +19,45 @@ from riemannopt._native import (
     JacobiPreconditioner,
     LBFGSPreconditioner,
     Manifold,
-    MatrixVar,
     Newton,
     Oblique,
     Preconditioner,
     Problem,
-    ScalarVar,
     Solver,
     SolverResult,
     Sphere,
     Stiefel,
     TerminationReason,
     TrustRegion,
-    VectorVar,
     disable_parallelism,
     enable_parallelism,
     minimize,
 )
+from riemannopt._tracing import Expression
 
 __all__ = [
     "LBFGS",
     "SGD",
     "SPD",
-    "AdSession",
     "Adam",
     "ConjugateGradient",
     "Euclidean",
+    "Expression",
     "Grassmann",
     "Hyperbolic",
     "JacobiPreconditioner",
     "LBFGSPreconditioner",
     "Manifold",
-    "MatrixVar",
     "Newton",
     "Oblique",
     "Preconditioner",
     "Problem",
-    "ScalarVar",
     "Solver",
     "SolverResult",
     "Sphere",
     "Stiefel",
     "TerminationReason",
     "TrustRegion",
-    "VectorVar",
     "disable_parallelism",
     "enable_parallelism",
     "minimize",

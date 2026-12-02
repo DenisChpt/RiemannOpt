@@ -1,5 +1,5 @@
 //! Cost functions exposed to Python: the built-in problems and those
-//! recorded with an `AdSession`.
+//! traced from Python.
 
 use std::fmt;
 
@@ -78,6 +78,9 @@ impl fmt::Display for Domain {
 
 /// A cost function to minimise: one of the problems of
 /// ``riemannopt.problems``, whose derivatives are written in Rust.
+///
+/// ``minimize`` also accepts cost functions written in Python, which it
+/// traces into a problem.
 #[pyclass(name = "Problem", module = "riemannopt", frozen, subclass)]
 pub struct PyProblem {
 	pub(crate) inner: DynProblem,
@@ -99,23 +102,23 @@ impl PyProblem {
 		.add_subclass(S::default())
 	}
 
-	pub(crate) fn autodiff_vector(graph: CompiledGraph) -> Self {
+	pub(crate) fn autodiff_vector(graph: CompiledGraph, description: String) -> Self {
 		let domain = Domain::Exact(graph.input_shape());
 		let closure: VecClosure = Box::new(move |session, x| graph.replay_vector(session, x));
 		Self {
 			inner: DynProblem::Vec(DynVecProblem::AutoDiff(AutoDiffProblem::new(closure))),
 			domain,
-			description: "AdSession.build_vector_problem(...)".to_owned(),
+			description,
 		}
 	}
 
-	pub(crate) fn autodiff_matrix(graph: CompiledGraph) -> Self {
+	pub(crate) fn autodiff_matrix(graph: CompiledGraph, description: String) -> Self {
 		let domain = Domain::Exact(graph.input_shape());
 		let closure: MatClosure = Box::new(move |session, x| graph.replay_matrix(session, x));
 		Self {
 			inner: DynProblem::Mat(DynMatProblem::AutoDiff(AutoDiffMatProblem::new(closure))),
 			domain,
-			description: "AdSession.build_matrix_problem(...)".to_owned(),
+			description,
 		}
 	}
 

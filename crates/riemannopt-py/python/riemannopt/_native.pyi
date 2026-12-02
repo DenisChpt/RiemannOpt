@@ -1,10 +1,13 @@
 """Type stubs of the extension module, documented in its docstrings."""
 
+from collections.abc import Callable
 from typing import ClassVar, Literal, TypeAlias, final
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from typing_extensions import disjoint_base
+
+from riemannopt._tracing import Expression
 
 _Array = NDArray[np.float64]
 
@@ -12,11 +15,11 @@ __all__ = [
     "LBFGS",
     "SGD",
     "SPD",
-    "AdSession",
     "Adam",
     "BrockettCost",
     "ConjugateGradient",
     "Euclidean",
+    "Graph",
     "Grassmann",
     "Hyperbolic",
     "JacobiPreconditioner",
@@ -129,7 +132,7 @@ class TrustRegion(Solver):
 class Newton(Solver):
     def __new__(cls) -> Newton: ...
 
-# ── Automatic differentiation ─────────────────────────────────────────
+# ── Graphs of traced cost functions ───────────────────────────────────
 
 @final
 class ScalarVar:
@@ -147,9 +150,9 @@ class MatrixVar:
     def shape(self) -> tuple[int, int]: ...
 
 @final
-class AdSession:
-    def __new__(cls) -> AdSession: ...
-    # Input (one per session) and constants
+class Graph:
+    def __new__(cls) -> Graph: ...
+    # Input (one per graph) and constants
     def input_vector(self, n: int) -> VectorVar: ...
     def input_matrix(self, rows: int, cols: int) -> MatrixVar: ...
     def constant_scalar(self, value: float) -> ScalarVar: ...
@@ -192,8 +195,7 @@ class AdSession:
     def linear_layer(self, a: MatrixVar, x: VectorVar, b: VectorVar) -> VectorVar: ...
     def quad_form(self, x: VectorVar, a: MatrixVar) -> ScalarVar: ...
     # Problems
-    def build_vector_problem(self, loss: ScalarVar) -> Problem: ...
-    def build_matrix_problem(self, loss: ScalarVar) -> Problem: ...
+    def build_problem(self, loss: ScalarVar, description: str) -> Problem: ...
 
 # ── Problems ──────────────────────────────────────────────────────────
 
@@ -238,7 +240,7 @@ class LBFGSPreconditioner(Preconditioner):
 # ── Minimisation ──────────────────────────────────────────────────────
 
 def minimize(
-    problem: Problem,
+    cost: Problem | Callable[[Expression], object],
     manifold: Manifold,
     x0: ArrayLike | None = None,
     *,
