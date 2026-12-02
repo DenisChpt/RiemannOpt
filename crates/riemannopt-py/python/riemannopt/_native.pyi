@@ -121,7 +121,7 @@ _BetaRule: TypeAlias = Literal[
 
 @final
 class ConjugateGradient(Solver):
-    def __new__(cls, beta_rule: _BetaRule = "hestenes-stiefel") -> ConjugateGradient: ...
+    def __new__(cls, beta_rule: _BetaRule = "hager-zhang") -> ConjugateGradient: ...
 
 @final
 class TrustRegion(Solver):
